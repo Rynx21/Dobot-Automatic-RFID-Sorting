@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Smart RFID Sorting{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  {% if current_user.is_authenticated %}
+  <nav class="sidebar">
+    <div class="brand">RFID Sort</div>
+    <a href="{{ url_for('main.dashboard') }}">Dashboard</a>
+    <a href="{{ url_for('main.tags') }}">RFID Tags</a>
+    <a href="{{ url_for('main.history') }}">Sorting History</a>
+    <a href="{{ url_for('main.analytics') }}">Analytics</a>
+    <a href="{{ url_for('main.research_trials') }}">Research Trials</a>
+    <a href="{{ url_for('main.simulation') }}">Simulation</a>
+    <a href="{{ url_for('main.simulator_3d') }}">3D Robot Viewer</a>
+    <a href="{{ url_for('main.status') }}">System Status</a>
+    <a href="{{ url_for('main.deployment') }}">Deployment Mode</a>
+    <form action="{{ url_for('auth.logout') }}" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="logout" type="submit">Logout</button>
+    </form>
+  </nav>
+  {% endif %}
+  <main class="{% if current_user.is_authenticated %}content{% else %}login-content{% endif %}">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert {{ category }}">{{ message }}</div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>
+

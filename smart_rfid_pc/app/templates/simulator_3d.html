@@ -1,0 +1,442 @@
+{% extends "base.html" %}
+{% block title %}Dobot Magician 3D Viewer{% endblock %}
+{% block content %}
+<div class="simulator-shell" id="simulator-shell">
+<header class="page-header simulator-header">
+  <div>
+    <p class="eyebrow">PHASE 2 · 3D WORKSPACE</p>
+    <h1>Original Dobot Magician</h1>
+    <p class="simulator-subtitle">Articulated visual model with independent joint controls</p>
+  </div>
+  <span class="mode-badge">
+    {% if deployment_mode == "PC_ONLY" %}PC ONLY · SIMULATION MODE{% else %}{{ deployment_mode.replace("_", " ") }}{% endif %}
+  </span>
+</header>
+
+<section class="simulator-warning" role="note">
+  <strong>Visualization only — no robot commands are sent.</strong>
+  <span>
+    This procedural model is not official CAD and is not dimensionally accurate.
+    Manufacturer joint ranges and external dimensions are referenced below;
+    joint-center offsets and physical FK/IK remain unverified.
+    Controls affect only this visual preview; no robot commands are sent.
+  </span>
+</section>
+
+<input type="hidden" id="simulator-csrf-token" value="{{ csrf_token() }}">
+
+<section class="simulator-layout">
+  <div class="simulator-viewport panel">
+    <div class="viewport-toolbar">
+      <span>Workspace · arbitrary visual units</span>
+      <div class="viewport-toolbar-actions">
+        <button type="button" id="fit-view">Fit View</button>
+        <button type="button" id="reset-camera">Reset Camera</button>
+        <label class="render-quality-control" for="render-quality">
+          Graphics
+          <select id="render-quality" aria-label="3D graphics quality">
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high" selected>High</option>
+            <option value="ultra">Ultra</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+        <label class="scene-label-toggle" for="show-scene-labels">
+          <input type="checkbox" id="show-scene-labels" checked>
+          Scene labels
+        </label>
+        <button type="button" id="fullscreen-simulator">Fullscreen</button>
+      </div>
+    </div>
+    <div id="dobot-viewport" aria-label="Interactive 3D model of an original Dobot Magician"></div>
+    <div class="render-metrics" aria-live="polite">
+      <span id="render-preset-status">HIGH graphics</span>
+      <span id="render-resolution-status">Resolution —</span>
+      <span id="render-fps-status">FPS —</span>
+    </div>
+    <div class="viewport-help">
+      Drag to orbit · scroll to zoom · right-drag to pan
+    </div>
+  </div>
+
+  <aside class="simulator-info panel">
+    <div class="viewer-status">
+      <span class="status-dot online"></span>
+      <span id="viewer-status">Visual preview ready</span>
+    </div>
+    <div class="robot-status">
+      <div><span>Motion</span><strong id="motion-status">Idle</strong></div>
+      <div><span>J1 · Base</span><strong id="status-base">0.0°</strong></div>
+      <div><span>J2 · Rear arm</span><strong id="status-shoulder">0.0°</strong></div>
+      <div><span>J3 · Forearm</span><strong id="status-elbow">0.0°</strong></div>
+      <div><span>J4 · End-effector</span><strong id="status-wrist">0.0°</strong></div>
+    </div>
+    <div class="robot-status sorting-live-status">
+      <div><span>Workflow</span><strong id="sorting-state">READY</strong></div>
+      <div><span>Operation</span><strong id="sorting-operation">Idle</strong></div>
+      <div><span>Destination</span><strong id="sorting-destination">—</strong></div>
+      <div><span>Suction</span><strong id="suction-status">OFF</strong></div>
+      <div><span>Cycle</span><strong id="sorting-cycle-time">—</strong></div>
+      <div><span>Last result</span><strong id="sorting-last-result">—</strong></div>
+      <div><span>Processed</span><strong id="count-processed">0</strong></div>
+      <div><span>VIP</span><strong id="count-vip">0</strong></div>
+      <div><span>Standard</span><strong id="count-standard">0</strong></div>
+      <div><span>Unknown</span><strong id="count-unknown">0</strong></div>
+      <div><span>Failed</span><strong id="count-failed">0</strong></div>
+    </div>
+    <p id="viewer-message" class="viewer-message" aria-live="polite"></p>
+    <details class="simulator-model-details">
+      <summary>Model components and provenance</summary>
+      <ul>
+        <li>J1 · Base rotation</li>
+        <li>J2 · Rear arm</li>
+        <li>J3 · Forearm</li>
+        <li>J4 · End-effector servo and suction cup</li>
+      </ul>
+      <p>
+        No CAD/STP model was found in the project. The official guide verifies
+        several external dimensions and joint ranges, but not every joint-center
+        offset or the complete tool transform. The articulated representation is
+        still a configurable visual approximation and must not be used for
+        calibration, workspace, or safety decisions.
+      </p>
+      <p>
+        The guide's Figure 2.9 shows 147 mm, 135 mm, 138 mm, and 158 mm external
+        dimensions. These are not treated as joint-center offsets. Table 2.2
+        gives the per-joint ranges used by the controls below; the visual motion
+        is not calibrated to the physical robot.
+      </p>
+      <p>
+        Figure 2.4 shows J1 and J4 around the vertical axis and J2/J3 on the
+        arm-joint axes. The current local-axis visualization remains provisional
+        because the complete linkage and pivot transforms are not documented
+        here. The guide's Z-up maps to a Y-up viewing axis only; no calibrated
+        full-frame coordinate transform is applied.
+      </p>
+      <p>
+        Source: <a href="https://download.dobot.cc/DobotStudio-pro/20230816/Dobot%20Magician%20V2%20User%20Guide%20%28DobotLab-based%29%20V2.3.1.pdf" target="_blank" rel="noopener noreferrer">Dobot Magician User Guide V2.3.1</a>,
+        coordinate system p. 6, Table 2.2 p. 9, Figure 2.9 p. 10.
+      </p>
+    </details>
+  </aside>
+</section>
+
+<section class="virtual-sorting panel" id="virtual-sorting" data-deployment-mode="{{ deployment_mode }}">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">PHASE 3 · VIRTUAL SORTING</p>
+      <h2>Sorting workflow</h2>
+      <p class="control-note">Provisional visual path only. Robot movement is simulated and is never sent to the physical controller.</p>
+    </div>
+    <span class="mode-badge" id="simulator-mode-label">{{ deployment_mode.replace("_", " ") }}</span>
+  </div>
+
+  <div id="physical-mode-notice" class="simulator-warning" {% if deployment_mode == "PC_ONLY" %}hidden{% endif %}>
+    PC + Raspberry Pi mode is active. Virtual sorting controls are disabled; the Pi remains responsible for physical scans and movement.
+  </div>
+
+  <fieldset class="virtual-sorting-controls" {% if deployment_mode != "PC_ONLY" %}disabled{% endif %}>
+  <div class="sorting-dashboard-grid">
+    <section class="sorting-card">
+      <h3>Boxes</h3>
+      <div class="robot-status">
+        <div><span>RFID reader</span><strong id="box-reader-status">Checking...</strong></div>
+        <div><span>Scan mode</span><strong id="box-browser-status">DISARMED</strong></div>
+        <div><span>Last physical UID</span><strong id="box-latest-uid">-</strong></div>
+        <div><span>Classification</span><strong id="box-scan-classification">-</strong></div>
+        <div><span>Scans accepted</span><strong id="box-successful-scans">0</strong></div>
+        <div><span>Scans rejected</span><strong id="box-rejected-scans">0</strong></div>
+      </div>
+      <button type="button" id="arm-rfid-keyboard" disabled>ARM continuous scanning</button>
+      <p id="rfid-keyboard-message" class="control-note" role="status" aria-live="polite">
+        Arm once, then activate the Smart RFID Raw Input window. It remains armed for consecutive scans until you disarm or the reader disconnects.
+      </p>
+      <p class="control-note">
+        Raw Input filters every key event by the originating device path (VID 34BF / PID FF03). Laptop and unrelated keyboard input is ignored; scans may arrive while virtual sorting is running.
+      </p>
+      <p id="box-creation-status" class="control-note" role="status" aria-live="polite">
+        A box is created only after a verified Raw Input scan from the connected reader and registry classification.
+      </p>
+      <label for="box-select">Selected box</label>
+      <select id="box-select" aria-label="Select virtual box"></select>
+      <div id="selected-box-details" class="selected-box-details" aria-live="polite">No box selected</div>
+      <ul id="virtual-box-list" class="virtual-box-list" aria-label="Virtual boxes"></ul>
+      <h4>Recent physical scan history</h4>
+      <ul id="box-scan-history" class="virtual-box-list scan-history" aria-label="Recent physical RFID scans">
+        <li>No physical scan events recorded.</li>
+      </ul>
+    </section>
+
+    <section class="sorting-card">
+      <h3>RFID scan status</h3>
+      <div class="robot-status">
+        <div><span>USB HID reader</span><strong id="sim-rfid-status">Checking…</strong></div>
+        <div><span>Last scanned UID</span><strong id="sim-scanned-uid">—</strong></div>
+        <div><span>Registry result</span><strong id="sim-scan-result">—</strong></div>
+      </div>
+      <p id="rfid-listener-error" class="control-note" role="status" aria-live="polite"></p>
+      <label for="manual-scan-uid">Manual simulated UID lookup · test only
+        <input id="manual-scan-uid" autocomplete="off" placeholder="Blank uses the selected box UID">
+      </label>
+      <button type="button" id="simulate-rfid-scan">Test simulated UID</button>
+      <p class="control-note">This lookup is simulated, never creates a box, and cannot change a box's registry-derived sorting destination.</p>
+      <p id="rfid-workflow-message" class="control-note" role="status" aria-live="polite">
+        Production boxes are created only from verified Windows Raw Input captures.
+      </p>
+    </section>
+
+    <section class="sorting-card">
+      <h3>Automatic sorting</h3>
+      <label class="auto-sorting-toggle" for="auto-sorting-enabled">
+        <input id="auto-sorting-enabled" type="checkbox" checked>
+        Enable Auto Sorting
+      </label>
+      <div class="sorting-buttons">
+        <button type="button" id="start-sorting" class="primary-button">Start Automatic Sorting</button>
+        <button type="button" id="pause-sorting" disabled>Pause</button>
+        <button type="button" id="resume-sorting" disabled>Resume</button>
+        <button type="button" id="stop-sorting" class="danger-button" disabled>Stop</button>
+        <button type="button" id="reset-sorting">Reset</button>
+        <button type="button" id="emergency-stop-sorting" class="danger-button">Emergency stop</button>
+      </div>
+      <div class="sorting-progress">
+        <label for="sorting-progress">Cycle progress</label>
+        <progress id="sorting-progress" value="0" max="14"></progress>
+        <span id="sorting-progress-label">0 / 9</span>
+      </div>
+      <div class="queue-summary">
+        <div><span>Current Processing Box</span><strong id="current-processing-box">None</strong></div>
+        <div><span>Waiting in Queue</span><strong id="queue-waiting-count">0</strong></div>
+        <div><span>Completed Boxes</span><strong id="queue-completed-count">0</strong></div>
+        <div><span>Failed Boxes</span><strong id="queue-failed-count">0</strong></div>
+      </div>
+      <h4>Sorting Queue</h4>
+      <ol id="sorting-queue" class="sorting-queue" aria-live="polite"></ol>
+      <div class="queue-history-grid">
+        <div>
+          <h4>Completed</h4>
+          <ul id="completed-boxes" class="queue-result-list"></ul>
+        </div>
+        <div>
+          <h4>Failed</h4>
+          <ul id="failed-boxes" class="queue-result-list"></ul>
+        </div>
+      </div>
+      <p id="sorting-message" class="viewer-message" role="status" aria-live="polite"></p>
+      <div class="manual-suction-controls">
+        <button type="button" id="manual-suction-on">Suction ON</button>
+        <button type="button" id="manual-suction-off" disabled>Suction OFF</button>
+      </div>
+      <p class="simulation-safety-note">Simulation E-stop only; not a physical E-stop.</p>
+    </section>
+  </div>
+  </fieldset>
+</section>
+
+<section class="simulator-controls-grid" id="simulator-controls-grid">
+  <section class="panel joint-panel">
+    <div class="panel-heading joint-panel-heading">
+      <div>
+        <h2>Joint controls</h2>
+        <p class="control-note">Independent, eased visual motion · manufacturer ranges are not physical safety limits</p>
+      </div>
+      <div class="joint-actions">
+        <button type="button" id="home-joints">Home</button>
+        <button type="button" id="ready-joints">Visual Ready</button>
+        <button type="button" id="stop-motion" class="danger-button" disabled>Stop</button>
+      </div>
+    </div>
+    <section class="simulation-speed-control" aria-labelledby="simulation-speed-heading">
+      <div class="simulation-speed-heading">
+        <div>
+          <h3 id="simulation-speed-heading">Robot Simulation Speed</h3>
+          <p>Virtual only · changes apply during movement</p>
+        </div>
+        <output id="simulation-speed-value" for="simulation-speed-range" aria-live="polite">100% · 1.00×</output>
+      </div>
+      <label for="simulation-speed-range">Simulation speed</label>
+      <input id="simulation-speed-range" type="range" min="25" max="200" step="5" value="100">
+      <div class="simulation-speed-presets" role="group" aria-label="Quick simulation speed presets">
+        <button type="button" data-simulation-speed="25" aria-pressed="false">Very Slow · 25%</button>
+        <button type="button" data-simulation-speed="50" aria-pressed="false">Slow · 50%</button>
+        <button type="button" data-simulation-speed="100" aria-pressed="true">Normal · 100%</button>
+        <button type="button" data-simulation-speed="150" aria-pressed="false">Fast · 150%</button>
+        <button type="button" data-simulation-speed="200" aria-pressed="false">Very Fast · 200%</button>
+      </div>
+    </section>
+    <div class="joint-control-list">
+      <div class="joint-control" data-joint-control="base">
+        <label for="joint-base-range">J1 · Base rotation <output id="angle-base">0.0°</output></label>
+        <input id="joint-base-range" type="range" min="-90" max="90" step="1" value="0" data-joint-slider="base">
+        <div class="joint-input-row"><span>Guide range: −90° to +90°</span><input id="joint-base-number" type="number" min="-90" max="90" step="1" value="0" data-joint-number="base" aria-label="J1 base rotation preview angle in degrees"></div>
+        <small>Manufacturer range · Table 2.2</small>
+      </div>
+      <div class="joint-control" data-joint-control="shoulder">
+        <label for="joint-shoulder-range">J2 · Rear arm <output id="angle-shoulder">0.0°</output></label>
+        <input id="joint-shoulder-range" type="range" min="0" max="85" step="1" value="0" data-joint-slider="shoulder">
+        <div class="joint-input-row"><span>Guide range: 0° to +85°</span><input id="joint-shoulder-number" type="number" min="0" max="85" step="1" value="0" data-joint-number="shoulder" aria-label="J2 rear arm preview angle in degrees"></div>
+        <small>Manufacturer range · Table 2.2</small>
+      </div>
+      <div class="joint-control" data-joint-control="elbow">
+        <label for="joint-elbow-range">J3 · Forearm <output id="angle-elbow">0.0°</output></label>
+        <input id="joint-elbow-range" type="range" min="-10" max="90" step="1" value="0" data-joint-slider="elbow">
+        <div class="joint-input-row"><span>Guide range: −10° to +90°</span><input id="joint-elbow-number" type="number" min="-10" max="90" step="1" value="0" data-joint-number="elbow" aria-label="J3 forearm preview angle in degrees"></div>
+        <small>Manufacturer range · Table 2.2</small>
+      </div>
+      <div class="joint-control" data-joint-control="wrist">
+        <label for="joint-wrist-range">J4 · End-effector rotation <output id="angle-wrist">0.0°</output></label>
+        <input id="joint-wrist-range" type="range" min="-90" max="90" step="1" value="0" data-joint-slider="wrist">
+        <div class="joint-input-row"><span>Guide range: −90° to +90°</span><input id="joint-wrist-number" type="number" min="-90" max="90" step="1" value="0" data-joint-number="wrist" aria-label="J4 end-effector rotation preview angle in degrees"></div>
+        <small>Manufacturer range · Table 2.2</small>
+      </div>
+    </div>
+    <div class="pose-actions">
+      <button type="button" id="reset-pose">Reset pose</button>
+      <span>Visual Ready is a preview pose, not a calibrated physical Ready position.</span>
+    </div>
+  </section>
+
+  <section class="panel cartesian-panel">
+    <h2>Cartesian position</h2>
+    <p class="control-note">
+      The guide documents the base coordinate axes, but CAD-derived pivot
+      offsets and the complete tool transform are still needed before Cartesian
+      movement or physical FK/IK can be validated.
+    </p>
+    <div class="visual-pose" aria-live="polite">
+      <h3>Current visual tool pose</h3>
+      <div><span>X</span><strong id="visual-x">—</strong></div>
+      <div><span>Y</span><strong id="visual-y">—</strong></div>
+      <div><span>Z</span><strong id="visual-z">—</strong></div>
+      <div><span>Scene Euler Y</span><strong id="visual-r">—</strong></div>
+      <small>Scene units and Euler preview only; these are not Dobot coordinates or physical FK.</small>
+    </div>
+    <fieldset disabled>
+      <legend>Move locked until geometry is verified</legend>
+      <div class="cartesian-fields">
+        <label for="cartesian-x">X<input id="cartesian-x" type="number" step="any"></label>
+        <label for="cartesian-y">Y<input id="cartesian-y" type="number" step="any"></label>
+        <label for="cartesian-z">Z<input id="cartesian-z" type="number" step="any"></label>
+        <label for="cartesian-r">R<input id="cartesian-r" type="number" step="any"></label>
+      </div>
+      <div class="joint-actions">
+        <button type="button" disabled>Move to Position</button>
+        <button type="button" disabled>Reset Position</button>
+      </div>
+    </fieldset>
+    <p id="cartesian-status" class="control-note" role="status">No physical FK or IK is claimed or executed.</p>
+  </section>
+</section>
+
+<section id="graphics-settings" class="graphics-settings panel" aria-label="Graphics rendering settings">
+  <div class="graphics-settings-heading">
+    <h2>Graphics Rendering</h2>
+    <span>Changes apply immediately and do not pause robot motion.</span>
+    <button type="button" id="reset-graphics-settings">Reset to Default</button>
+  </div>
+  <fieldset id="custom-graphics-controls" disabled>
+    <legend>Custom rendering controls</legend>
+    <div class="graphics-settings-grid">
+      <label for="graphics-resolution">Rendering Resolution
+        <select id="graphics-resolution">
+          <option value="0.5">0.5×</option>
+          <option value="0.75">0.75×</option>
+          <option value="1">1×</option>
+          <option value="1.5">1.5×</option>
+          <option value="2">2×</option>
+        </select>
+      </label>
+      <label for="graphics-pixel-ratio-mode">Pixel Ratio
+        <select id="graphics-pixel-ratio-mode">
+          <option value="auto">Automatic</option>
+          <option value="manual">Manual</option>
+        </select>
+      </label>
+      <label class="graphics-range-control" for="graphics-pixel-ratio">Manual Pixel Ratio
+        <span><input id="graphics-pixel-ratio" type="range" min="0.5" max="2" step="0.1" value="2"><output id="graphics-pixel-ratio-value">2.0×</output></span>
+      </label>
+      <label class="graphics-check-control" for="graphics-antialias">
+        <input id="graphics-antialias" type="checkbox" checked>
+        Anti-Aliasing (FXAA)
+      </label>
+      <label for="graphics-shadows">Shadows
+        <select id="graphics-shadows">
+          <option value="off">Off</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+      </label>
+      <label class="graphics-range-control" for="graphics-shadow-quality">Shadow Quality
+        <span><input id="graphics-shadow-quality" type="range" min="256" max="4096" step="256" value="2048"><output id="graphics-shadow-quality-value">2048 px</output></span>
+      </label>
+      <label class="graphics-range-control" for="graphics-ambient-light">Ambient Lighting
+        <span><input id="graphics-ambient-light" type="range" min="0" max="3" step="0.1" value="2.1"><output id="graphics-ambient-light-value">2.1</output></span>
+      </label>
+      <label class="graphics-range-control" for="graphics-directional-light">Directional Lighting
+        <span><input id="graphics-directional-light" type="range" min="0" max="5" step="0.1" value="3.2"><output id="graphics-directional-light-value">3.2</output></span>
+      </label>
+      <label for="graphics-material-quality">Material Quality
+        <select id="graphics-material-quality">
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+      </label>
+      <label for="graphics-tone-mapping">Tone Mapping
+        <select id="graphics-tone-mapping">
+          <option value="none">No Tone Mapping</option>
+          <option value="linear">Linear</option>
+          <option value="reinhard">Reinhard</option>
+          <option value="cineon">Cineon</option>
+          <option value="aces">ACES Filmic</option>
+          <option value="agx">AgX</option>
+          <option value="neutral">Neutral</option>
+        </select>
+      </label>
+      <label class="graphics-range-control" for="graphics-exposure">Exposure
+        <span><input id="graphics-exposure" type="range" min="0.5" max="2" step="0.05" value="1.12"><output id="graphics-exposure-value">1.12</output></span>
+      </label>
+      <label for="graphics-environment-quality">Environment Quality
+        <select id="graphics-environment-quality">
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+      </label>
+      <label class="graphics-check-control" for="graphics-post-processing">
+        <input id="graphics-post-processing" type="checkbox" checked>
+        Post-Processing (FXAA)
+      </label>
+      <p class="graphics-support-note" id="graphics-support-note" role="status">
+        FXAA is a lightweight post-process; antialiasing is unavailable when post-processing is off.
+      </p>
+    </div>
+  </fieldset>
+</section>
+
+<section class="sorting-history panel" aria-labelledby="simulator-history-heading">
+  <h2 id="simulator-history-heading">Simulated sorting history</h2>
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr><th>Time</th><th>Box</th><th>UID</th><th>Category</th><th>Destination</th><th>Result</th><th>Cycle</th><th>Robot mode</th><th>Scan input</th><th>Error</th></tr>
+      </thead>
+      <tbody id="simulator-event-rows">
+        <tr><td colspan="10">No simulator events recorded yet.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+</div>
+
+<script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+    }
+  }
+</script>
+<script type="module" src="{{ url_for('static', filename='dobot_simulator_3d.js') }}"></script>
+{% endblock %}

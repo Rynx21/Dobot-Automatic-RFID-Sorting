@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Analytics - Smart RFID Sorting{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">RESEARCH ANALYSIS</p><h1>Performance Analytics</h1></div>
+</header>
+<section class="stat-grid">
+  <article class="stat-card"><span>Total events</span><strong>{{ summary.total }}</strong></article>
+  <article class="stat-card"><span>Successful sorts</span><strong>{{ summary.successes }}</strong></article>
+  <article class="stat-card"><span>Success rate</span><strong>{{ summary.success_rate }}%</strong></article>
+  <article class="stat-card"><span>Failure/fallback rate</span><strong>{{ summary.failed_rate }}%</strong></article>
+</section>
+<section class="grid-two">
+  <article class="panel">
+    <h2>Average Cycle Time</h2>
+    <strong class="metric">{{ summary.average_cycle_ms|round(2) }} ms</strong>
+  </article>
+  <article class="panel">
+    <h2>Successful Sorts by Category</h2>
+    <table>
+      <thead><tr><th>Category</th><th>Count</th></tr></thead>
+      <tbody>
+      {% for category, count in category_rows %}
+        <tr><td>{{ category or "Unknown" }}</td><td>{{ count }}</td></tr>
+      {% else %}
+        <tr><td colspan="2">No successful physical or simulated results.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </article>
+</section>
+<article class="panel">
+  <h2>Research Interpretation</h2>
+  <p>Results are aggregated from all event sources. Filter or export records before publication to separate simulation data from actual hardware trials.</p>
+</article>
+<article class="panel">
+  <h2>Physical Hardware Metrics</h2>
+  <div class="stat-grid">
+    <article class="stat-card"><span>Physical trials</span><strong>{{ physical.trial_count }}</strong></article>
+    <article class="stat-card"><span>Correct sorts</span><strong>{{ physical.correct_count }}</strong></article>
+    <article class="stat-card"><span>Sorting accuracy</span><strong>{{ physical.accuracy_percent }}%</strong></article>
+    <article class="stat-card"><span>Physical failures</span><strong>{{ physical.failed_percent }}%</strong></article>
+  </div>
+  <p>Mean cycle: <strong>{{ physical.average_cycle_ms }} ms</strong></p>
+  <p>Cycle standard deviation: <strong>{{ physical.cycle_stddev_ms }} ms</strong></p>
+  <p>Cycle range: <strong>{{ physical.cycle_min_ms or "—" }}–{{ physical.cycle_max_ms or "—" }} ms</strong></p>
+</article>
+{% endblock %}
+

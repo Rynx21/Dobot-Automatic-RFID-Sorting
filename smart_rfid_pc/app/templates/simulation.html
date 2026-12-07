@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Simulation - Smart RFID Sorting{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">SAFE TEST MODE</p><h1>Sorting Simulation</h1></div>
+</header>
+<article class="panel notice">
+  <strong>Simulation mode only.</strong>
+  <p>No robotic movement or physical hardware is controlled from this PC application. All generated events are clearly tagged as simulation data.</p>
+</article>
+<section class="simulation-grid">
+  {% for scenario, title, description in [
+    ("vip", "VIP Sorting", "Registered VIP UID → RIGHT"),
+    ("standard", "Standard Sorting", "Registered Standard UID → LEFT"),
+    ("unregistered", "Unregistered UID", "Unknown UID → SAFE fallback"),
+    ("failed", "RFID Read Failure", "No UID → SAFE failed state")
+  ] %}
+  <article class="panel scenario-card">
+    <h2>{{ title }}</h2>
+    <p>{{ description }}</p>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="scenario" value="{{ scenario }}">
+      <label>Cycle time (ms)
+        <input name="cycle_time" type="number" min="1" max="600000" value="1200">
+      </label>
+      <button type="submit">Run Scenario</button>
+    </form>
+  </article>
+  {% endfor %}
+</section>
+<article class="panel">
+  <h2>Recent Simulated Events</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>UID</th><th>Category</th><th>Destination</th><th>Outcome</th><th>Time</th></tr></thead>
+      <tbody>
+      {% for event in events %}
+        <tr><td>{{ event.uid or "—" }}</td><td>{{ event.category or "—" }}</td><td>{{ event.destination or "—" }}</td><td><span class="badge {{ event.outcome }}">{{ event.outcome }}</span></td><td>{{ event.created_at.strftime('%H:%M:%S') }}</td></tr>
+      {% else %}
+        <tr><td colspan="5">No simulation events yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</article>
+{% endblock %}
+

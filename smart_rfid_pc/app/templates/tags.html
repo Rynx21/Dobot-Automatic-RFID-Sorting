@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}RFID Tags - Smart RFID Sorting{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">REGISTRATION</p><h1>RFID Tags</h1></div>
+</header>
+<section class="grid-two">
+  <article class="panel">
+    <h2>Register Tag</h2>
+    <form method="post" action="{{ url_for('main.add_tag') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>RFID UID
+        <input name="uid" placeholder="2998621267 or B2BB5453" required>
+        <small>Enter decimal UID or hexadecimal UID. The app identifies and converts decimal UIDs to hexadecimal.</small>
+      </label>
+      <label>Category
+        <select name="category" required>
+          <option value="VIP">VIP</option>
+          <option value="STANDARD">Standard</option>
+        </select>
+      </label>
+      <label>Label
+        <input name="label" placeholder="Package or box name">
+      </label>
+      <button type="submit">Register Tag</button>
+    </form>
+  </article>
+  <article class="panel">
+    <h2>Classification Rules</h2>
+    <p><span class="badge success">VIP</span> sorts to the RIGHT destination.</p>
+    <p><span class="badge success">STANDARD</span> sorts to the LEFT destination.</p>
+    <p>Unknown or unreadable UIDs enter a SAFE fallback state and are never randomly assigned.</p>
+  </article>
+</section>
+<article class="panel">
+  <h2>Registered Tags</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>UID</th><th>Category</th><th>Label</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>
+      {% for tag in tags %}
+        <tr>
+          <td>{{ tag.normalized_uid }}</td>
+          <td>{{ tag.category }}</td>
+          <td>{{ tag.label or "—" }}</td>
+          <td><span class="badge {{ tag.status }}">{{ tag.status }}</span></td>
+          <td class="actions">
+            <form method="post" action="{{ url_for('main.toggle_tag', tag_id=tag.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit">{{ "Deactivate" if tag.status == "active" else "Activate" }}</button>
+            </form>
+            <form method="post" action="{{ url_for('main.delete_tag', tag_id=tag.id) }}" onsubmit="return confirm('Delete this RFID tag?')">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="danger-button" type="submit">Delete</button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5">No tags registered.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</article>
+{% endblock %}
+

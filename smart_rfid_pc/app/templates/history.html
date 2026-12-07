@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Sorting History - Smart RFID Sorting{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">RESEARCH RECORDS</p><h1>Sorting History</h1></div>
+  <a class="button" href="{{ url_for('main.export_csv') }}">Export CSV</a>
+</header>
+<form class="filter-row" method="get">
+  <label>Source
+    <select name="source">
+      <option value="">All</option>
+      <option value="simulation" {% if source == 'simulation' %}selected{% endif %}>Simulation</option>
+      <option value="physical" {% if source == 'physical' %}selected{% endif %}>Physical</option>
+    </select>
+  </label>
+  <label>Outcome
+    <select name="outcome">
+      <option value="">All</option>
+      <option value="success" {% if outcome == 'success' %}selected{% endif %}>Success</option>
+      <option value="fallback" {% if outcome == 'fallback' %}selected{% endif %}>Fallback</option>
+      <option value="failed" {% if outcome == 'failed' %}selected{% endif %}>Failed</option>
+    </select>
+  </label>
+  <button type="submit">Filter</button>
+</form>
+<article class="panel">
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>UID</th><th>Category</th><th>Destination</th><th>Outcome</th><th>Source</th><th>Cycle</th><th>Time</th></tr></thead>
+      <tbody>
+      {% for event in pagination.items %}
+        <tr>
+          <td>{{ event.uid or "—" }}</td><td>{{ event.category or "—" }}</td>
+          <td>{{ event.destination or "—" }}</td>
+          <td><span class="badge {{ event.outcome }}">{{ event.outcome }}</span></td>
+          <td>{{ event.data_source }}</td><td>{{ event.cycle_time_ms or "—" }} ms</td>
+          <td>{{ event.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7">No matching transactions.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if pagination.pages > 1 %}
+  <div class="pagination">
+    {% if pagination.has_prev %}<a href="{{ url_for('main.history', page=pagination.prev_num, source=source, outcome=outcome) }}">Previous</a>{% endif %}
+    <span>Page {{ pagination.page }} of {{ pagination.pages }}</span>
+    {% if pagination.has_next %}<a href="{{ url_for('main.history', page=pagination.next_num, source=source, outcome=outcome) }}">Next</a>{% endif %}
+  </div>
+  {% endif %}
+</article>
+{% endblock %}
+

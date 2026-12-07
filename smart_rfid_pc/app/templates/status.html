@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}System Status - Smart RFID Sorting{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">DEVICE MONITOR</p><h1>System Status</h1></div>
+  <form method="post" action="{{ url_for('main.backup') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Create Database Backup</button>
+  </form>
+</header>
+<article class="panel emergency-panel">
+  <h2>Emergency Stop</h2>
+  <p>Physical E-stop hardware remains independent and must be normally closed and physically tested.</p>
+  <form method="post" action="{{ url_for('main.api_emergency_stop') }}" onsubmit="return confirm('Immediately stop physical sorting and suction?')">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="emergency-button" type="submit">EMERGENCY STOP</button>
+  </form>
+</article>
+<article class="panel">
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Component</th><th>Status</th><th>Message</th><th>Last Checked</th></tr></thead>
+      <tbody>
+      {% for item in statuses %}
+        <tr><td>{{ item.component.replace('_', ' ').title() }}</td><td><span class="status-dot {{ item.status }}"></span> {{ item.status }}</td><td>{{ item.message or "—" }}</td><td>{{ item.checked_at.strftime('%Y-%m-%d %H:%M:%S') }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</article>
+<article class="panel notice">
+  <h2>Raspberry Pi Connection</h2>
+  <p>Configure <code>RASPBERRY_PI_URL</code> to enable live status requests. The Phase 1 dashboard remains functional with no hardware controller.</p>
+</article>
+<article class="panel">
+  <h2>Dobot Coordinate Calibration</h2>
+  <p>Automatic sorting remains disabled while coordinates are missing or unverified.</p>
+  <form id="coordinate-form">
+    <label>Position
+      <select name="position" required>
+        <option value="HOME">Home</option>
+        <option value="READY">Ready</option>
+        <option value="PICKUP">Pickup</option>
+        <option value="SCAN">RFID Scan</option>
+        <option value="RIGHT">VIP / Right</option>
+        <option value="LEFT">Standard / Left</option>
+        <option value="SAFE">Safe Clearance</option>
+      </select>
+    </label>
+    <div class="coordinate-grid">
+      <label>X (mm)<input name="x" type="number" step="0.01" required></label>
+      <label>Y (mm)<input name="y" type="number" step="0.01" required></label>
+      <label>Z (mm)<input name="z" type="number" step="0.01" required></label>
+      <label>R (degrees)<input name="r" type="number" step="0.01" required></label>
+    </div>
+    <label><input name="verified" type="checkbox" value="true"> Physical position has been tested and verified</label>
+    <button type="submit">Save Calibrated Position</button>
+  </form>
+  <p id="coordinate-status"></p>
+  <form method="post" action="{{ url_for('main.api_confirm_physical_test') }}" onsubmit="return confirm('Have the physical E-stop and workspace been inspected, and are all positions verified?')">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Confirm First Physical Test</button>
+  </form>
+</article>
+<script>
+document.getElementById("coordinate-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form).entries());
+  data.verified = form.elements.verified.checked;
+  const response = await fetch("{{ url_for('main.api_save_coordinate') }}", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(data)
+  });
+  document.getElementById("coordinate-status").textContent =
+    response.ok ? "Position saved." : "Position could not be saved.";
+});
+</script>
+<article class="panel">
+  <h2>Manual Coordinate Jog</h2>
+  <p>Supervised absolute-coordinate movement only. The system must have explicit operator confirmation and no active emergency stop.</p>
+  <form id="jog-form">
+    <div class="coordinate-grid">
+      <label>X (mm)<input name="x" type="number" step="0.01" required></label>
+      <label>Y (mm)<input name="y" type="number" step="0.01" required></label>
+      <label>Z (mm)<input name="z" type="number" step="0.01" required></label>
+      <label>R (degrees)<input name="r" type="number" step="0.01" required></label>
+    </div>
+    <button type="submit">Move to Coordinates</button>
+  </form>
+  <p id="jog-status"></p>
+</article>
+<script>
+document.getElementById("jog-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!confirm("Confirm the workspace is clear and the Dobot may move?")) return;
+  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const response = await fetch("{{ url_for('main.api_manual_jog') }}", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(data)
+  });
+  document.getElementById("jog-status").textContent =
+    response.ok ? "Jog command acknowledged." : "Jog command rejected or unavailable.";
+});
+</script>
+{% endblock %}
+

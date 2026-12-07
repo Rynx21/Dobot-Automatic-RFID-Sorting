@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Deployment Mode - Smart RFID Sorting{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">SYSTEM SETTINGS</p><h1>Deployment Mode</h1></div>
+</header>
+
+<article class="panel deployment-active">
+  <strong>Currently active:</strong>
+  {% if deployment_mode == "PC_ONLY" %}
+    PC-ONLY MODE
+  {% else %}
+    PC + RASPBERRY PI MODE
+  {% endif %}
+</article>
+
+<section class="grid-two">
+  <article class="panel">
+    <h2>PC-Only Operation</h2>
+    <p>Windows laptop RFID reader: VID <code>34BF</code>, PID <code>FF03</code>, USB HID keyboard emulation.</p>
+    <p>Dobot Magician and sorting movement are simulated. No physical motion commands are sent.</p>
+    <form method="post" onsubmit="return confirm('Switch to PC-only mode? Physical movement will remain disabled.')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="mode" value="PC_ONLY">
+      <input type="hidden" name="confirmed" value="true">
+      <button type="submit">Activate PC-Only Mode</button>
+    </form>
+  </article>
+
+  <article class="panel">
+    <h2>PC + Raspberry Pi Operation</h2>
+    <p>Requires a reachable Raspberry Pi, connected RFID reader, physical Dobot, calibrated coordinates, and released/reset E-stop.</p>
+    {% if hardware_checks %}
+      <ul>
+        <li>Controller connected: {{ "Yes" if hardware_checks.controller_connected else "No" }}</li>
+        <li>RFID connected: {{ "Yes" if hardware_checks.rfid_connected else "No" }}</li>
+        <li>Dobot connected: {{ "Yes" if hardware_checks.dobot_connected else "No" }}</li>
+        <li>Coordinates calibrated: {{ "Yes" if hardware_checks.coordinates_calibrated else "No" }}</li>
+        <li>E-stop reset: {{ "Yes" if hardware_checks.emergency_stop_reset else "No" }}</li>
+      </ul>
+    {% endif %}
+    <form method="post" onsubmit="return confirm('Confirm switch to PC + Raspberry Pi mode. All hardware and safety checks must pass.')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="mode" value="PC_RASPBERRY">
+      <input type="hidden" name="confirmed" value="true">
+      <button type="submit">Activate PC + Raspberry Pi Mode</button>
+    </form>
+  </article>
+</section>
+{% endblock %}

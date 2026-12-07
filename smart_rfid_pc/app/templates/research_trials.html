@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Research Trials - Smart RFID Sorting{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">PHYSICAL DATA COLLECTION</p><h1>Research Trials</h1></div>
+</header>
+
+<article class="panel notice">
+  <strong>Physical trials only.</strong>
+  <p>Simulation events are excluded from the metrics and exports below. Start a physical trial session only after supervised hardware verification.</p>
+</article>
+
+<section class="stat-grid">
+  <article class="stat-card"><span>Physical trials</span><strong>{{ physical.trial_count }}</strong></article>
+  <article class="stat-card"><span>Correct sorts</span><strong>{{ physical.correct_count }}</strong></article>
+  <article class="stat-card"><span>Accuracy</span><strong>{{ physical.accuracy_percent }}%</strong></article>
+  <article class="stat-card"><span>Mean cycle</span><strong>{{ physical.average_cycle_ms }} ms</strong></article>
+</section>
+
+<section class="grid-two">
+  <article class="panel">
+    <h2>Start Physical Trial Session</h2>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Session name
+        <input name="name" placeholder="Supervised physical trial batch 1" required>
+      </label>
+      <label>Planned trials
+        <input name="planned_trials" type="number" min="1" required>
+      </label>
+      <label>Notes
+        <input name="notes" placeholder="Hardware setup, tag batch, operator notes">
+      </label>
+      <button type="submit">Start Session</button>
+    </form>
+  </article>
+  <article class="panel">
+    <h2>Physical Research Summary</h2>
+    <p>Success rate: <strong>{{ physical.success_percent }}%</strong></p>
+    <p>Failed/fallback rate: <strong>{{ physical.failed_percent }}%</strong></p>
+    <p>Standard deviation: <strong>{{ physical.cycle_stddev_ms }} ms</strong></p>
+    <p>Cycle range: <strong>{{ physical.cycle_min_ms or "—" }}–{{ physical.cycle_max_ms or "—" }} ms</strong></p>
+  </article>
+</section>
+
+<article class="panel">
+  <h2>Exports and Charts</h2>
+  <a class="button" href="{{ url_for('main.export_physical_csv') }}">Export Physical Events CSV</a>
+  <a class="button" href="{{ url_for('main.export_research_summary') }}">Export Metric Summary CSV</a>
+  <form method="post" action="{{ url_for('main.generate_research_charts') }}" style="display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Generate Physical Charts</button>
+  </form>
+</article>
+
+<article class="panel">
+  <h2>Trial Sessions</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Name</th><th>Status</th><th>Planned</th><th>Started</th><th>Action</th></tr></thead>
+      <tbody>
+      {% for session in sessions %}
+        <tr>
+          <td>{{ session.name }}</td>
+          <td><span class="badge {{ session.status }}">{{ session.status }}</span></td>
+          <td>{{ session.planned_trials }}</td>
+          <td>{{ session.started_at.strftime('%Y-%m-%d %H:%M') if session.started_at else "—" }}</td>
+          <td>
+            {% if session.status != "completed" %}
+            <form method="post" action="{{ url_for('main.complete_research_trial', session_id=session.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit">Complete</button>
+            </form>
+            {% else %}—{% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5">No physical trial sessions.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</article>
+{% endblock %}

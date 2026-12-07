@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}Dashboard - Smart RFID Sorting{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div>
+    <p class="eyebrow">CONTROL CENTER</p>
+    <h1>Sorting Dashboard</h1>
+  </div>
+  <a class="button" href="{{ url_for('main.simulation') }}">Run Simulation</a>
+</header>
+
+<article class="panel deployment-banner">
+  <strong>Active Deployment:</strong>
+  {% if deployment_mode == "PC_ONLY" %}
+    PC-ONLY MODE — Windows RFID reader + simulated Dobot
+  {% else %}
+    PC + RASPBERRY PI MODE — physical hardware
+  {% endif %}
+</article>
+
+<section class="stat-grid">
+  <article class="stat-card"><span>Total cycles</span><strong>{{ counts.total }}</strong></article>
+  <article class="stat-card"><span>Successful</span><strong>{{ counts.successes }}</strong></article>
+  <article class="stat-card"><span>Success rate</span><strong>{{ counts.success_rate }}%</strong></article>
+  <article class="stat-card"><span>Average cycle</span><strong>{{ counts.average_cycle_ms|round(0) }} ms</strong></article>
+</section>
+
+<section class="grid-two">
+  <article class="panel">
+    <h2>Hardware Status</h2>
+    {% for component in ("raspberry_pi", "rfid_reader", "dobot") %}
+      {% set item = statuses.get(component) %}
+      <div class="status-row">
+        <span class="status-dot {{ item.status if item else 'offline' }}"></span>
+        <strong>{{ component.replace('_', ' ').title() }}</strong>
+        <span>{{ item.status if item else 'offline' }}</span>
+      </div>
+    {% endfor %}
+  </article>
+  <article class="panel">
+    <h2>Research Notice</h2>
+    <p>Sorting events are labeled as <strong>simulation</strong> or <strong>physical</strong>. Simulated results must not be included in physical experimental findings.</p>
+  </article>
+</section>
+
+{% if deployment_mode == "PC_ONLY" %}
+<section class="panel">
+  <h2>Live Windows RFID Scan</h2>
+  <p>Windows Raw Input filters device paths for VID <code>34BF</code>, PID <code>FF03</code>. Dashboard capture displays the UID only; it does not create sorting-success events or move the virtual robot.</p>
+  <p>For registry-validated box creation and visible automatic sorting, open the 3D simulator and arm continuous scanning there.</p>
+  <a class="button" href="{{ url_for('main.simulator_3d') }}">Open 3D Simulator</a>
+  <p>Listener status: <strong id="live-rfid-status">Checking…</strong></p>
+  <p id="live-rfid-error" role="status" aria-live="polite"></p>
+  <p>Scanned UID: <strong id="live-rfid-uid">Waiting…</strong></p>
+  <p>Scan timestamp: <span id="live-rfid-time">—</span></p>
+  <form method="post" action="{{ url_for('main.api_rfid_start') }}" style="display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" formaction="{{ url_for('main.api_rfid_start') }}">Start Reader Monitor</button>
+  </form>
+  <form method="post" action="{{ url_for('main.api_rfid_stop') }}" style="display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Stop Listener</button>
+  </form>
+</section>
+<script>
+const liveSource = new EventSource("{{ url_for('main.api_rfid_stream') }}");
+async function refreshRfidStatus() {
+  const statusElement = document.getElementById("live-rfid-status");
+  const errorElement = document.getElementById("live-rfid-error");
+  try {
+    const response = await fetch("{{ url_for('main.api_rfid_status') }}");
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || response.statusText);
+    statusElement.textContent = payload.state ||
+      (payload.connected ? "CONNECTED" : "UNAVAILABLE");
+    errorElement.textContent = payload.error || payload.last_scan_error || "";
+  } catch (error) {
+    statusElement.textContent = "STATUS UNAVAILABLE";
+    errorElement.textContent = error.message;
+  }
+}
+refreshRfidStatus();
+window.setInterval(refreshRfidStatus, 5000);
+liveSource.addEventListener("rfid_uid", (event) => {
+  const payload = JSON.parse(event.data);
+  document.getElementById("live-rfid-uid").textContent = payload.uid;
+  document.getElementById("live-rfid-time").textContent =
+    new Date(payload.scan_timestamp * 1000).toLocaleString();
+});
+</script>
+{% endif %}
+
+{% if deployment_mode == "PC_RASPBERRY" %}
+<section class="panel">
+  <h2>Live Raspberry Pi Status</h2>
+  <p>Connection: <strong id="pi-live-connected">Checking…</strong></p>
+  <p>Controller message: <span id="pi-live-message">—</span></p>
+</section>
+<script>
+const piStatusSource = new EventSource("{{ url_for('main.api_pi_status_stream') }}");
+piStatusSource.addEventListener("pi_status", (event) => {
+  const payload = JSON.parse(event.data);
+  document.getElementById("pi-live-connected").textContent =
+    payload.connected ? "Connected" : "Disconnected";
+  document.getElementById("pi-live-message").textContent =
+    payload.message || (payload.status && payload.status.mode) || "Unavailable";
+});
+</script>
+{% endif %}
+
+<article class="panel">
+  <div class="panel-heading">
+    <h2>Recent Sorting Transactions</h2>
+    <a href="{{ url_for('main.history') }}">View all</a>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>UID</th><th>Category</th><th>Destination</th><th>Outcome</th><th>Source</th><th>Time</th></tr></thead>
+      <tbody>
+      {% for event in events %}
+        <tr>
+          <td>{{ event.uid or "—" }}</td>
+          <td>{{ event.category or "—" }}</td>
+          <td>{{ event.destination or "—" }}</td>
+          <td><span class="badge {{ event.outcome }}">{{ event.outcome }}</span></td>
+          <td>{{ event.data_source }}</td>
+          <td>{{ event.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="6">No sorting transactions yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</article>
+{% endblock %}
+

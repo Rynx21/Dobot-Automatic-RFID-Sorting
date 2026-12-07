@@ -1,0 +1,7 @@
+Flask==3.1.0
+requests==2.32.3
+pyserial==3.5
+python-dotenv==1.0.1
+pytest==8.3.4
+evdev==1.9.0
+
