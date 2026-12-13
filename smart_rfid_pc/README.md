@@ -21,7 +21,7 @@ Phase 1 provides the independent PC/web application. It does not control physica
 Requirements: Python 3.10 or newer.
 
 ```powershell
-cd "C:\Users\FSOS\Desktop\Research Web App\smart_rfid_pc"
+cd "C:\Users\FSOS\Desktop\Research Web App\Webapp\smart_rfid_pc"
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
