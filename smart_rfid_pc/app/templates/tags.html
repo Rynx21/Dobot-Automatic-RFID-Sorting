@@ -9,8 +9,14 @@
     <h2>Register Tag</h2>
     <form method="post" action="{{ url_for('main.add_tag') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if active_deployment_mode == "PC_PI_SIMULATION" %}
+        <button type="button" id="scan-pi-new-tag">Scan new tag with Raspberry Pi</button>
+        <p id="pi-tag-scan-status" role="status" aria-live="polite">
+          Start a scan, then present an unregistered tag to the Pi reader. Its UID will fill this form; you choose the category and label before registering.
+        </p>
+      {% endif %}
       <label>RFID UID
-        <input name="uid" placeholder="2998621267 or B2BB5453" required>
+        <input id="tag-uid" name="uid" placeholder="2998621267 or B2BB5453" required>
         <small>Enter decimal UID or hexadecimal UID. The app identifies and converts decimal UIDs to hexadecimal.</small>
       </label>
       <label>Category
@@ -32,6 +38,92 @@
     <p>Unknown or unreadable UIDs enter a SAFE fallback state and are never randomly assigned.</p>
   </article>
 </section>
+{% if active_deployment_mode == "PC_PI_SIMULATION" %}
+<script>
+(() => {
+  const button = document.getElementById("scan-pi-new-tag");
+  const status = document.getElementById("pi-tag-scan-status");
+  const uidInput = document.getElementById("tag-uid");
+  let listening = false;
+  let deadline = 0;
+  let pollTimer = null;
+  let seenCaptureIds = new Set();
+
+  function stopListening(message, isError = false) {
+    listening = false;
+    if (pollTimer) window.clearTimeout(pollTimer);
+    pollTimer = null;
+    button.textContent = "Scan new tag with Raspberry Pi";
+    button.disabled = false;
+    status.textContent = message;
+    status.classList.toggle("error", isError);
+  }
+
+  async function pollForNewTag() {
+    if (!listening) return;
+    if (Date.now() >= deadline) {
+      stopListening("No new tag received within 60 seconds. Start another scan to try again.", true);
+      return;
+    }
+
+    try {
+      const response = await fetch("{{ url_for('main.api_simulator_scans') }}", {
+        headers: { Accept: "application/json" },
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || response.statusText);
+      if (!Array.isArray(payload.events)) throw new Error("Pi scan history was unavailable.");
+      const newEvents = payload.events.filter((event) => !seenCaptureIds.has(event.capture_id));
+      newEvents.forEach((event) => seenCaptureIds.add(event.capture_id));
+      const scan = newEvents.find((event) =>
+        event.scan_source === "RASPBERRY_PI_HID" &&
+          event.outcome === "REJECTED" &&
+          event.reason && event.reason.startsWith("UID is not registered") &&
+          /^(?:[0-9A-F]{8}|[0-9A-F]{14})$/i.test(event.uid || ""));
+      if (scan) {
+        uidInput.value = scan.uid;
+        stopListening(`UID ${scan.uid} received. Choose a category and label, then click Register Tag.`);
+        return;
+      }
+      pollTimer = window.setTimeout(pollForNewTag, 1000);
+    } catch (error) {
+      stopListening(`Unable to receive a Pi scan: ${error.message}`, true);
+    }
+  }
+
+  async function startListening() {
+    button.disabled = true;
+    status.textContent = "Preparing the Pi scan listener. Wait for the ready message before scanning.";
+    status.classList.remove("error");
+    try {
+      const response = await fetch("{{ url_for('main.api_simulator_scans') }}", {
+        headers: { Accept: "application/json" },
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || response.statusText);
+      if (!Array.isArray(payload.events)) throw new Error("Pi scan history was unavailable.");
+      seenCaptureIds = new Set(payload.events.map((event) => event.capture_id));
+      listening = true;
+      deadline = Date.now() + 60000;
+      button.textContent = "Cancel Pi tag scan";
+      button.disabled = false;
+      status.textContent = "Ready. Scan a new, unregistered tag on the Pi reader.";
+      pollForNewTag();
+    } catch (error) {
+      stopListening(`Unable to start Pi scan: ${error.message}`, true);
+    }
+  }
+
+  button.addEventListener("click", () => {
+    if (listening) {
+      stopListening("Pi tag scan cancelled.");
+      return;
+    }
+    startListening();
+  });
+})();
+</script>
+{% endif %}
 <article class="panel">
   <h2>Registered Tags</h2>
   <div class="table-wrap">

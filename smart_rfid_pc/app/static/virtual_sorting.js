@@ -61,6 +61,8 @@ export function initializeVirtualSorting(dependencies) {
   } = dependencies;
   const mode = root.dataset.deploymentMode;
   const pcOnly = mode === "PC_ONLY";
+  const piSimulation = mode === "PC_PI_SIMULATION";
+  const virtualMode = pcOnly || piSimulation;
   const elements = {
     boxSelect: document.getElementById("box-select"),
     boxList: document.getElementById("virtual-box-list"),
@@ -116,6 +118,7 @@ export function initializeVirtualSorting(dependencies) {
   let boxSequence = 0;
   let selectedBox = null;
   let windowsReaderPresent = false;
+  let piBoxSyncBusy = false;
   let rawScanPurpose = null;
   let rawScanToken = null;
   let rawScanArming = false;
@@ -157,10 +160,10 @@ export function initializeVirtualSorting(dependencies) {
   }
 
   function lockWorkflowInputs(locked) {
-    elements.boxSelect.disabled = locked || !pcOnly;
-    elements.manualUid.disabled = !pcOnly || locked;
-    elements.suctionOn.disabled = locked || !pcOnly || Boolean(attachedBox);
-    elements.suctionOff.disabled = locked || !pcOnly || !attachedBox;
+    elements.boxSelect.disabled = locked || !virtualMode;
+    elements.manualUid.disabled = !virtualMode || locked;
+    elements.suctionOn.disabled = locked || !virtualMode || Boolean(attachedBox);
+    elements.suctionOff.disabled = locked || !virtualMode || !attachedBox;
   }
 
   function positionForPose(pose) {
@@ -431,12 +434,12 @@ export function initializeVirtualSorting(dependencies) {
   }
 
   function updateStartAvailability() {
-    elements.start.disabled = !pcOnly || queueRunning || running || boxCreationPending || emergencyStopped ||
+    elements.start.disabled = !virtualMode || queueRunning || running || boxCreationPending || emergencyStopped ||
       currentState !== "READY" || !boxes.some((box) => box.status === "WAITING");
     elements.pause.disabled = !queueRunning || paused;
     elements.resume.disabled = !queueRunning || !paused || emergencyStopped;
     elements.stop.disabled = !queueRunning;
-    elements.emergency.disabled = !pcOnly || emergencyStopped;
+    elements.emergency.disabled = !virtualMode || emergencyStopped;
   }
 
   function updateBoxViews() {
@@ -504,7 +507,7 @@ export function initializeVirtualSorting(dependencies) {
         removeButton.className = "queue-remove-button";
         removeButton.textContent = "Remove";
         removeButton.setAttribute("aria-label", `Remove ${box.id} from the sorting queue`);
-        removeButton.disabled = !pcOnly || box.status !== "WAITING" ||
+        removeButton.disabled = !virtualMode || box.status !== "WAITING" ||
           (queueRunning && box === nextWaitingBox);
         removeButton.addEventListener("click", () => removeQueuedBox(box));
         item.appendChild(removeButton);
@@ -572,6 +575,12 @@ export function initializeVirtualSorting(dependencies) {
   }
 
   function updateKeyboardArmAvailability() {
+    if (piSimulation) {
+      elements.keyboardArm.disabled = true;
+      elements.keyboardArm.textContent = "PI RFID ACTIVE";
+      elements.boxBrowserStatus.textContent = "PI RFID BRIDGE";
+      return;
+    }
     const purpose = getRawScanPurpose();
     elements.keyboardArm.disabled = rawScanArming ||
       (!rawScanArmed && !purpose);
@@ -690,7 +699,7 @@ export function initializeVirtualSorting(dependencies) {
   async function removeQueuedBox(box) {
     const nextWaitingBox = boxes.find((candidate) => candidate.status === "WAITING") || null;
     if (
-      !pcOnly ||
+      !virtualMode ||
       !box ||
       box.status !== "WAITING" ||
       (queueRunning && box === nextWaitingBox)
@@ -814,15 +823,28 @@ export function initializeVirtualSorting(dependencies) {
   }
 
   async function refreshScanHistory() {
-    if (!pcOnly) return;
+    if (!virtualMode) return;
     try {
       const payload = await fetchJson("/api/simulator/scans");
       elements.boxSuccessfulScans.textContent = String(payload.successful_count);
       elements.boxRejectedScans.textContent = String(payload.rejected_count);
       elements.boxScanHistory.replaceChildren();
+      const latestEvent = payload.events[0];
+      if (latestEvent) {
+        elements.boxLatestUid.textContent = latestEvent.uid || "INVALID";
+        elements.boxClassification.textContent = latestEvent.category || "UNKNOWN";
+        if (piSimulation && latestEvent.scan_source === "RASPBERRY_PI_HID") {
+          elements.boxCreationStatus.classList.toggle("error", latestEvent.outcome === "REJECTED");
+          elements.boxCreationStatus.textContent = latestEvent.outcome === "REJECTED"
+            ? `Pi RFID scan rejected: ${latestEvent.reason || "tag is not registered"}`
+            : `Pi RFID scan accepted as ${latestEvent.category}; virtual box ${latestEvent.box_id} is queued.`;
+        }
+      }
       if (!payload.events.length) {
         const empty = document.createElement("li");
-        empty.textContent = "No physical scan events recorded.";
+        empty.textContent = piSimulation
+          ? "No Raspberry Pi RFID scan events recorded."
+          : "No physical scan events recorded.";
         elements.boxScanHistory.appendChild(empty);
         return;
       }
@@ -944,7 +966,7 @@ export function initializeVirtualSorting(dependencies) {
   }
 
   async function startCycle(box = selectedBox) {
-    if (!pcOnly || running || emergencyStopped || currentState !== "READY") return;
+    if (!virtualMode || running || emergencyStopped || currentState !== "READY") return;
     if (!box || box.status !== "WAITING" || attachedBox) {
       setStatus("Select a waiting, registry-verified box before starting.", true);
       return;
@@ -1013,7 +1035,7 @@ export function initializeVirtualSorting(dependencies) {
   }
 
   async function startQueue(automatic = false) {
-    if (!pcOnly || queueRunning || emergencyStopped || currentState !== "READY") return;
+    if (!virtualMode || queueRunning || emergencyStopped || currentState !== "READY") return;
     if (automatic && !autoSortingEnabled) return;
     if (!boxes.some((box) => box.status === "WAITING")) {
       setStatus("No registry-verified boxes are waiting in the sorting queue.");
@@ -1221,12 +1243,12 @@ export function initializeVirtualSorting(dependencies) {
       stopRequested = false;
       setWorkflowPaused(false);
       setWorkflowLocked(queueRunning || emergencyStopped);
-      elements.start.disabled = !pcOnly || emergencyStopped || queueRunning ||
+      elements.start.disabled = !virtualMode || emergencyStopped || queueRunning ||
         currentState !== "READY";
       elements.pause.disabled = !queueRunning;
       elements.resume.disabled = !queueRunning || !paused;
       elements.stop.disabled = !queueRunning;
-      elements.emergency.disabled = emergencyStopped || !pcOnly;
+      elements.emergency.disabled = emergencyStopped || !virtualMode;
       updateStartAvailability();
       lockWorkflowInputs(queueRunning || emergencyStopped || currentState === "STOPPED");
       updateKeyboardArmAvailability();
@@ -1360,14 +1382,14 @@ export function initializeVirtualSorting(dependencies) {
     currentState = "READY";
     elements.state.textContent = currentState;
     elements.operation.textContent = "Ready";
-    elements.start.disabled = !pcOnly;
+    elements.start.disabled = !virtualMode;
     elements.pause.disabled = true;
     elements.resume.disabled = true;
     elements.stop.disabled = true;
-    elements.emergency.disabled = !pcOnly;
-    elements.suctionOn.disabled = !pcOnly;
+    elements.emergency.disabled = !virtualMode;
+    elements.suctionOn.disabled = !virtualMode;
     elements.suctionOff.disabled = true;
-    elements.scanButton.disabled = !pcOnly;
+    elements.scanButton.disabled = !virtualMode;
     lockWorkflowInputs(false);
     setWorkflowLocked(false);
     setStatus("Virtual workspace reset. Previously recorded sorting events remain in history.");
@@ -1410,7 +1432,7 @@ export function initializeVirtualSorting(dependencies) {
   }
 
   function updateCounters(items) {
-    const cycleEvents = items.filter((event) => pcOnly
+    const cycleEvents = items.filter((event) => virtualMode
       ? event.robot_operation_type === "SIMULATED"
       : event.robot_operation_type === "PHYSICAL");
     document.getElementById("count-processed").textContent = String(cycleEvents.length);
@@ -1429,7 +1451,7 @@ export function initializeVirtualSorting(dependencies) {
   }
 
   function manualSuctionOn() {
-    if (!pcOnly || queueRunning || running || emergencyStopped || !selectedBox || selectedBox.status !== "WAITING") {
+    if (!virtualMode || queueRunning || running || emergencyStopped || !selectedBox || selectedBox.status !== "WAITING") {
       setStatus("Select a waiting box and stop the automatic workflow before enabling suction.", true);
       return;
     }
@@ -1453,7 +1475,7 @@ export function initializeVirtualSorting(dependencies) {
   }
 
   function manualSuctionOff() {
-    if (!pcOnly || queueRunning || running || !attachedBox) return;
+    if (!virtualMode || queueRunning || running || !attachedBox) return;
     const box = attachedBox;
     releaseAttachedBox();
     box.status = "WAITING";
@@ -1507,11 +1529,16 @@ export function initializeVirtualSorting(dependencies) {
         document.getElementById("simulator-mode-label").textContent =
           payload.deployment_mode.replaceAll("_", " ");
         document.getElementById("physical-mode-notice").hidden =
-          payload.deployment_mode === "PC_ONLY";
+          payload.deployment_mode !== "PC_RASPBERRY";
+        document.getElementById("pi-simulation-notice").hidden =
+          payload.deployment_mode !== "PC_PI_SIMULATION";
       }
-      if (!pcOnly) {
+      if (mode === "PC_RASPBERRY") {
         elements.historyHeading.textContent = "Raspberry Pi physical sorting events";
         elements.rows.setAttribute("aria-label", "Physical Raspberry Pi event history");
+      } else if (piSimulation) {
+        elements.historyHeading.textContent = "Raspberry Pi RFID → laptop 3D simulation events";
+        elements.rows.setAttribute("aria-label", "Raspberry Pi RFID virtual sorting history");
       }
     } catch (error) {
       setStatus(`Unable to refresh event history: ${error.message}`, true);
@@ -1521,9 +1548,12 @@ export function initializeVirtualSorting(dependencies) {
   async function refreshHardwareStatus() {
     try {
       const payload = await fetchJson("/api/deployment/status");
-      const rfid = payload.hardware_checks.rfid || {};
+      const checks = payload.hardware_checks || {};
+      const status = checks.status || {};
+      const rfid = status.rfid || {};
       if (pcOnly) {
-        windowsReaderPresent = Boolean(rfid.connected);
+        const readerStatus = checks.rfid || {};
+        windowsReaderPresent = Boolean(readerStatus.connected);
         const statusLabels = {
           STOPPED: "HELPER STOPPED",
           STARTING: "RAW INPUT STARTING",
@@ -1535,20 +1565,33 @@ export function initializeVirtualSorting(dependencies) {
           DISCONNECTED: "READER DISCONNECTED",
           CONNECTED: "RAW INPUT CONNECTED",
         };
-        const stateLabel = statusLabels[rfid.state] ||
-          (rfid.connected ? "RAW INPUT CONNECTED" : "RAW INPUT UNAVAILABLE");
+        const stateLabel = statusLabels[readerStatus.state] ||
+          (readerStatus.connected ? "RAW INPUT CONNECTED" : "RAW INPUT UNAVAILABLE");
         elements.scanStatus.textContent =
-          `${stateLabel} · ${rfid.capture_status || "DISARMED"}`;
-        elements.listenerError.textContent = rfid.error || rfid.last_scan_error || "";
+          `${stateLabel} · ${readerStatus.capture_status || "DISARMED"}`;
+        elements.listenerError.textContent = readerStatus.error || readerStatus.last_scan_error || "";
         elements.boxReaderStatus.textContent = windowsReaderPresent
           ? "CONNECTED · VID 34BF / PID FF03"
-          : (rfid.running ? "NOT CONNECTED" : "HELPER STOPPED");
+          : (readerStatus.running ? "NOT CONNECTED" : "HELPER STOPPED");
         if (!windowsReaderPresent && rawScanArmed) {
           disarmKeyboardScan("RFID reader disconnected; Raw Input capture disarmed.");
         }
+      } else if (piSimulation) {
+        windowsReaderPresent = false;
+        const bridge = status.scan_bridge || {};
+        elements.scanStatus.textContent = checks.ready
+          ? "PI RFID CONNECTED · BRIDGE RUNNING"
+          : "PI RFID SIMULATION NOT READY";
+        elements.listenerError.textContent = bridge.last_error || checks.error || "";
+        elements.boxReaderStatus.textContent = checks.rfid_connected
+          ? "CONNECTED · PI RFID"
+          : "PI RFID DISCONNECTED";
+        elements.scanMessage.textContent = checks.ready
+          ? "Scan an active registered VIP or Standard tag on the Pi reader to start virtual sorting."
+          : "Pi RFID bridge is not ready. Check the deployment prerequisites and Pi bridge error.";
       } else {
         windowsReaderPresent = false;
-        elements.scanStatus.textContent = payload.hardware_checks.ready
+        elements.scanStatus.textContent = checks.ready
           ? "PI HARDWARE CONNECTED"
           : "PI HARDWARE NOT READY";
         elements.listenerError.textContent = "";
@@ -1564,6 +1607,42 @@ export function initializeVirtualSorting(dependencies) {
         disarmKeyboardScan("Reader status could not be verified; Raw Input capture disarmed.");
       }
       updateKeyboardArmAvailability();
+    }
+  }
+
+  async function refreshPiSimulationBoxes() {
+    if (!piSimulation || piBoxSyncBusy) return;
+    piBoxSyncBusy = true;
+    try {
+      const { boxes: savedBoxes } = await fetchJson("/api/simulator/boxes");
+      let addedBoxes = false;
+      for (const savedBox of savedBoxes) {
+        if (boxes.some((box) => box.id === savedBox.id)) continue;
+        const box = createVirtualBox(
+          savedBox.uid,
+          savedBox.category,
+          savedBox.label,
+          savedBox.id,
+          savedBox.scan_source,
+          savedBox.scan_timestamp,
+          savedBox.status,
+        );
+        if (savedBox.scan_source === "RASPBERRY_PI_HID" && savedBox.status === "WAITING") {
+          await animateBoxSpawn(box);
+          selectedBox = selectedBox || box;
+          addedBoxes = true;
+        }
+      }
+      if (addedBoxes) {
+        updateBoxViews();
+        requestAutomaticQueueRun();
+      }
+      await refreshScanHistory();
+    } catch (error) {
+      elements.listenerError.textContent = `Unable to sync Pi RFID scans: ${error.message}`;
+      setStatus(`Unable to sync Raspberry Pi virtual boxes: ${error.message}`, true);
+    } finally {
+      piBoxSyncBusy = false;
     }
   }
 
@@ -1638,16 +1717,18 @@ export function initializeVirtualSorting(dependencies) {
     if (eventSource) eventSource.close();
   });
 
-  if (!pcOnly) {
+  if (!virtualMode) {
     const controls = root.querySelectorAll("button, input, select");
     controls.forEach((control) => { control.disabled = true; });
-  } else {
+  } else if (pcOnly) {
     startHidStream();
+  } else {
+    updateKeyboardArmAvailability();
   }
   elements.progress.max = WORKFLOW_STATES.length - 1;
-  elements.scanButton.disabled = !pcOnly;
-  elements.emergency.disabled = !pcOnly;
-  elements.suctionOn.disabled = !pcOnly;
+  elements.scanButton.disabled = !virtualMode;
+  elements.emergency.disabled = !virtualMode;
+  elements.suctionOn.disabled = !virtualMode;
   elements.suctionOff.disabled = true;
   updateBoxViews();
 
@@ -1666,6 +1747,7 @@ export function initializeVirtualSorting(dependencies) {
       }
       selectedBox = boxes.find((box) => box.status === "WAITING") || null;
       updateBoxViews();
+      if (piSimulation) requestAutomaticQueueRun();
     })
     .catch((error) => setStatus(`Unable to load active virtual boxes: ${error.message}`, true));
 
@@ -1675,6 +1757,10 @@ export function initializeVirtualSorting(dependencies) {
   });
   refreshEvents();
   refreshHardwareStatus();
+  if (piSimulation) {
+    refreshPiSimulationBoxes();
+    window.setInterval(refreshPiSimulationBoxes, 2500);
+  }
   window.setInterval(refreshHardwareStatus, 5000);
   window.setInterval(() => {
     if (!running) refreshEvents();

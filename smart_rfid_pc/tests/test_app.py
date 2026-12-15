@@ -9,7 +9,14 @@ from app.database import parse_uid_input
 from app.analytics import get_research_summary
 from app.analytics import get_physical_research_metrics, calculate_percentage_difference
 from app.models import TrialSession
-from app.deployment import PC_ONLY, PC_RASPBERRY, get_deployment_mode, set_deployment_mode
+from app.deployment import (
+    PC_ONLY,
+    PC_RASPBERRY,
+    PC_PI_SIMULATION,
+    check_hardware_prerequisites,
+    get_deployment_mode,
+    set_deployment_mode,
+)
 
 
 class FakeRawInputListener:
@@ -383,6 +390,32 @@ def test_pc_only_deployment_switch(client, app):
         assert get_deployment_mode() == PC_ONLY
 
 
+def test_physical_deployment_requires_physical_pi_hardware(app, monkeypatch):
+    import app.deployment as deployment_module
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "connected": True,
+                "rfid_mode": "physical",
+                "dobot_mode": "simulation",
+                "rfid": {"connected": True, "mode": "physical"},
+                "dobot": {"connected": True, "mode": "simulation"},
+                "missing_coordinates": [],
+                "emergency_stopped": False,
+            }
+
+    monkeypatch.setattr(deployment_module.requests, "get", lambda *args, **kwargs: Response())
+    with app.app_context():
+        checks = check_hardware_prerequisites()
+    assert checks["rfid_connected"] is True
+    assert checks["dobot_connected"] is False
+    assert checks["ready"] is False
+
+
 def test_pc_only_backend_cycle_cannot_log_success_without_visual_animation(client, app):
     login(client)
     before_count = client.get("/api/simulator/events").get_json()["events"]
@@ -625,6 +658,177 @@ def test_virtual_sorting_is_disabled_in_raspberry_mode(client, app):
     assert simulator_page.status_code == 200
     assert b"Virtual sorting controls are disabled" in simulator_page.data
     assert b'<fieldset class="virtual-sorting-controls" disabled>' in simulator_page.data
+
+
+def test_pi_scan_requires_ingest_token_and_simulation_mode(client, app):
+    app.config["PC_INGEST_TOKEN"] = "pi-scan-test-token"
+    payload = {"scan_id": str(uuid.uuid4()), "uid": "DEADBEEF"}
+    headers = {"Authorization": "Bearer pi-scan-test-token"}
+
+    unauthorized = client.post("/api/simulator/pi-scan", json=payload)
+    assert unauthorized.status_code == 401
+    wrong_mode = client.post(
+        "/api/simulator/pi-scan",
+        json=payload,
+        headers=headers,
+    )
+    assert wrong_mode.status_code == 409
+
+    with app.app_context():
+        set_deployment_mode(PC_PI_SIMULATION)
+    rejected = client.post(
+        "/api/simulator/pi-scan",
+        json=payload,
+        headers=headers,
+    )
+    assert rejected.status_code == 200
+    assert rejected.get_json()["accepted"] is False
+    login(client)
+    history = client.get("/api/simulator/scans").get_json()
+    assert history["rejected_count"] == 1
+    assert history["events"][0]["scan_source"] == "RASPBERRY_PI_HID"
+    assert history["events"][0]["uid"] == "DEADBEEF"
+    assert history["events"][0]["reason"].startswith("UID is not registered")
+    assert client.get("/api/simulator/boxes").get_json()["boxes"] == []
+    with app.app_context():
+        assert RfidTag.query.filter_by(normalized_uid="DEADBEEF").first() is None
+
+    tags_page = client.get("/tags")
+    assert tags_page.status_code == 200
+    assert b'id="scan-pi-new-tag"' in tags_page.data
+    assert b"you choose the category and label before registering" in tags_page.data
+
+
+def test_pi_rfid_scan_drives_only_virtual_sorting(client, app):
+    login(client)
+    app.config["PC_INGEST_TOKEN"] = "pi-scan-test-token"
+    with app.app_context():
+        set_deployment_mode(PC_PI_SIMULATION)
+
+    scan_id = str(uuid.uuid4())
+    scanned = client.post(
+        "/api/simulator/pi-scan",
+        json={"scan_id": scan_id, "uid": "04A1B2C3"},
+        headers={"Authorization": "Bearer pi-scan-test-token"},
+    )
+    assert scanned.status_code == 201
+    assert scanned.get_json()["scan_source"] == "RASPBERRY_PI_HID"
+    box_id = scanned.get_json()["id"]
+
+    cycle_id = str(uuid.uuid4())
+    started = client.post(
+        "/api/simulator/cycles/start",
+        json={"cycle_id": cycle_id, "box_id": box_id},
+    )
+    assert started.status_code == 201
+    elapse_visual_cycle(app)
+    completed = client.post(
+        "/api/simulator/cycles/finish",
+        json={
+            "cycle_id": cycle_id,
+            "box_id": box_id,
+            "animation_completed": True,
+        },
+    )
+    assert completed.status_code == 201
+    event = completed.get_json()
+    assert event["outcome"] == "success"
+    assert event["destination"] == "RIGHT"
+    assert event["scan_source"] == "RASPBERRY_PI_HID"
+    assert event["data_source"] == "simulation"
+    assert event["deployment_mode"] == PC_PI_SIMULATION
+    assert event["robot_operation_type"] == "SIMULATED"
+
+
+def test_pi_simulation_mode_exposes_virtual_controls(client, app):
+    login(client)
+    with app.app_context():
+        set_deployment_mode(PC_PI_SIMULATION)
+
+    dashboard = client.get("/")
+    assert b"PC + RASPBERRY PI RFID" in dashboard.data
+    assert b"physical motion disabled" in dashboard.data
+    assert b"Pi RFID Bridge Status" in dashboard.data
+
+    response = client.get("/simulator/3d")
+    assert response.status_code == 200
+    assert b"PI RFID" in response.data
+    assert b"no physical robot commands are sent" in response.data
+    assert b'<fieldset class="virtual-sorting-controls" disabled>' not in response.data
+
+
+def test_deployment_page_handles_pi_without_bridge_status(client, app, monkeypatch):
+    login(client)
+    with app.app_context():
+        set_deployment_mode(PC_PI_SIMULATION)
+    import app.routes as routes_module
+
+    monkeypatch.setattr(
+        routes_module,
+        "check_pi_simulation_prerequisites",
+        lambda: {
+            "ready": False,
+            "controller_connected": True,
+            "rfid_connected": False,
+            "simulated_dobot_connected": True,
+            "physical_motion_disabled": True,
+            "scan_bridge_enabled": False,
+            "scan_bridge_running": False,
+            "status": {"connected": True},
+        },
+    )
+    response = client.get("/deployment")
+    assert response.status_code == 200
+    assert b"PC + Raspberry Pi 3D Simulation" in response.data
+    assert b"Pi-to-PC scan bridge running: No" in response.data
+
+
+def test_pi_simulation_deployment_switch_requires_safe_pi_status(client, app, monkeypatch):
+    login(client)
+    import app.routes as routes_module
+
+    monitor = app.extensions["pi_status_monitor"]
+    monkeypatch.setattr(monitor, "start", lambda: None)
+    monkeypatch.setattr(
+        routes_module,
+        "check_pi_simulation_prerequisites",
+        lambda: {
+            "ready": False,
+            "controller_connected": True,
+            "rfid_connected": True,
+            "simulated_dobot_connected": False,
+            "physical_motion_disabled": False,
+            "scan_bridge_enabled": True,
+            "scan_bridge_running": False,
+        },
+    )
+    rejected = client.post(
+        "/api/deployment/switch",
+        json={"mode": PC_PI_SIMULATION, "confirmed": True},
+    )
+    assert rejected.status_code == 409
+    with app.app_context():
+        assert get_deployment_mode() == PC_ONLY
+
+    monkeypatch.setattr(
+        routes_module,
+        "check_pi_simulation_prerequisites",
+        lambda: {
+            "ready": True,
+            "controller_connected": True,
+            "rfid_connected": True,
+            "simulated_dobot_connected": True,
+            "physical_motion_disabled": True,
+            "scan_bridge_enabled": True,
+            "scan_bridge_running": True,
+        },
+    )
+    activated = client.post(
+        "/api/deployment/switch",
+        json={"mode": PC_PI_SIMULATION, "confirmed": True},
+    )
+    assert activated.status_code == 200
+    assert activated.get_json()["deployment_mode"] == PC_PI_SIMULATION
 
 
 def test_simulator_uid_validation_uses_existing_registry(client):

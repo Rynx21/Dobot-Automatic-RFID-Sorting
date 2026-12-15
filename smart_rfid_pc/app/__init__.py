@@ -52,7 +52,12 @@ def create_app(config_object="config.Config", testing=False):
     with app.app_context():
         init_database(app)
 
-    from .deployment import get_deployment_mode, PC_ONLY, PC_RASPBERRY
+    from .deployment import (
+        get_deployment_mode,
+        PC_ONLY,
+        PC_RASPBERRY,
+        PC_PI_SIMULATION,
+    )
     from .windows_raw_input import WindowsRawInputListener
     from .virtual_simulator import VirtualCycleManager
 
@@ -69,7 +74,7 @@ def create_app(config_object="config.Config", testing=False):
 
     status_monitor = RaspberryStatusMonitor(app)
     app.extensions["pi_status_monitor"] = status_monitor
-    if mode == PC_RASPBERRY and not testing:
+    if mode in (PC_RASPBERRY, PC_PI_SIMULATION) and not testing:
         status_monitor.start()
 
     @app.context_processor

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Dobot Magician 3D Viewer{% endblock %}
 {% block content %}
+{% set virtual_simulation = deployment_mode in ["PC_ONLY", "PC_PI_SIMULATION"] %}
 <div class="simulator-shell" id="simulator-shell">
 <header class="page-header simulator-header">
   <div>
@@ -9,7 +10,13 @@
     <p class="simulator-subtitle">Articulated visual model with independent joint controls</p>
   </div>
   <span class="mode-badge">
-    {% if deployment_mode == "PC_ONLY" %}PC ONLY · SIMULATION MODE{% else %}{{ deployment_mode.replace("_", " ") }}{% endif %}
+    {% if deployment_mode == "PC_ONLY" %}
+      PC ONLY · SIMULATION MODE
+    {% elif deployment_mode == "PC_PI_SIMULATION" %}
+      PI RFID · LAPTOP 3D SIMULATION
+    {% else %}
+      PC + RASPBERRY PI PHYSICAL MODE
+    {% endif %}
   </span>
 </header>
 
@@ -132,11 +139,14 @@
     <span class="mode-badge" id="simulator-mode-label">{{ deployment_mode.replace("_", " ") }}</span>
   </div>
 
-  <div id="physical-mode-notice" class="simulator-warning" {% if deployment_mode == "PC_ONLY" %}hidden{% endif %}>
-    PC + Raspberry Pi mode is active. Virtual sorting controls are disabled; the Pi remains responsible for physical scans and movement.
+  <div id="physical-mode-notice" class="simulator-warning" {% if deployment_mode != "PC_RASPBERRY" %}hidden{% endif %}>
+    PC + Raspberry Pi physical mode is active. Virtual sorting controls are disabled.
+  </div>
+  <div id="pi-simulation-notice" class="simulator-warning" {% if deployment_mode != "PC_PI_SIMULATION" %}hidden{% endif %}>
+    Real RFID scans from the Pi trigger this laptop’s 3D simulation only. The Pi’s Dobot is simulated; no physical robot commands are sent.
   </div>
 
-  <fieldset class="virtual-sorting-controls" {% if deployment_mode != "PC_ONLY" %}disabled{% endif %}>
+  <fieldset class="virtual-sorting-controls" {% if not virtual_simulation %}disabled{% endif %}>
   <div class="sorting-dashboard-grid">
     <section class="sorting-card">
       <h3>Boxes</h3>
@@ -150,13 +160,21 @@
       </div>
       <button type="button" id="arm-rfid-keyboard" disabled>ARM continuous scanning</button>
       <p id="rfid-keyboard-message" class="control-note" role="status" aria-live="polite">
-        Arm once, then activate the Smart RFID Raw Input window. It remains armed for consecutive scans until you disarm or the reader disconnects.
+        {% if deployment_mode == "PC_PI_SIMULATION" %}
+          The Raspberry Pi reader is used in this mode; laptop keyboard capture is disabled.
+        {% else %}
+          Arm once, then activate the Smart RFID Raw Input window. It remains armed for consecutive scans until you disarm or the reader disconnects.
+        {% endif %}
       </p>
       <p class="control-note">
         Raw Input filters every key event by the originating device path (VID 34BF / PID FF03). Laptop and unrelated keyboard input is ignored; scans may arrive while virtual sorting is running.
       </p>
       <p id="box-creation-status" class="control-note" role="status" aria-live="polite">
-        A box is created only after a verified Raw Input scan from the connected reader and registry classification.
+        {% if deployment_mode == "PC_PI_SIMULATION" %}
+          Waiting for an authenticated scan from the Raspberry Pi RFID reader.
+        {% else %}
+          A box is created only after a verified Raw Input scan from the connected reader and registry classification.
+        {% endif %}
       </p>
       <label for="box-select">Selected box</label>
       <select id="box-select" aria-label="Select virtual box"></select>

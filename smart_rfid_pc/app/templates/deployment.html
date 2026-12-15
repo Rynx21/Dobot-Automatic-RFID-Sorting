@@ -9,8 +9,10 @@
   <strong>Currently active:</strong>
   {% if deployment_mode == "PC_ONLY" %}
     PC-ONLY MODE
+  {% elif deployment_mode == "PC_PI_SIMULATION" %}
+    PC + RASPBERRY PI RFID → 3D SIMULATION
   {% else %}
-    PC + RASPBERRY PI MODE
+    PC + RASPBERRY PI PHYSICAL MODE
   {% endif %}
 </article>
 
@@ -44,6 +46,34 @@
       <input type="hidden" name="mode" value="PC_RASPBERRY">
       <input type="hidden" name="confirmed" value="true">
       <button type="submit">Activate PC + Raspberry Pi Mode</button>
+    </form>
+  </article>
+
+  <article class="panel">
+    <h2>PC + Raspberry Pi 3D Simulation</h2>
+    <p>The Pi reads the real RFID tag and forwards its UID to the laptop’s 3D simulator. The Pi Dobot must be simulated; this mode sends no physical robot motion commands and does not require coordinate calibration.</p>
+    {% if pi_simulation_checks %}
+      <ul>
+        <li>Pi controller connected: {{ "Yes" if pi_simulation_checks.controller_connected else "No" }}</li>
+        <li>Physical Pi RFID reader connected: {{ "Yes" if pi_simulation_checks.rfid_connected else "No" }}</li>
+        <li>Simulated Dobot connected: {{ "Yes" if pi_simulation_checks.simulated_dobot_connected else "No" }}</li>
+        <li>Physical motion disabled: {{ "Yes" if pi_simulation_checks.physical_motion_disabled else "No" }}</li>
+        <li>Pi-to-PC scan bridge enabled: {{ "Yes" if pi_simulation_checks.scan_bridge_enabled else "No" }}</li>
+        <li>Pi-to-PC scan bridge running: {{ "Yes" if pi_simulation_checks.scan_bridge_running else "No" }}</li>
+      </ul>
+        {% set pi_status = pi_simulation_checks.get("status", {}) %}
+        {% set pi_bridge = pi_status.get("scan_bridge", {}) %}
+      {% if pi_simulation_checks.error %}
+        <p class="notice">{{ pi_simulation_checks.error }}</p>
+        {% elif pi_bridge.get("last_error") %}
+          <p class="notice">{{ pi_bridge.get("last_error") }}</p>
+      {% endif %}
+    {% endif %}
+    <form method="post" onsubmit="return confirm('Activate Pi RFID input for the laptop 3D simulation only? The Pi must use a simulated Dobot; no physical robot motion will be enabled.')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="mode" value="PC_PI_SIMULATION">
+      <input type="hidden" name="confirmed" value="true">
+      <button type="submit">Activate Pi RFID → Laptop 3D Simulation</button>
     </form>
   </article>
 </section>

@@ -16,7 +16,7 @@ from . import csrf, db
 from .analytics import get_research_summary
 from .backup import create_backup
 from .database import normalize_uid, parse_uid_input
-from .models import RfidTag, SimulatorBox, SimulatorScanEvent, SortingEvent, SystemStatus
+from .models import RfidTag, SimulatorBox, SimulatorScanEvent, SortingEvent, SystemStatus, User
 from .network_client import RaspberryClient
 from .models import TrialSession
 from .analytics import get_physical_research_metrics, calculate_percentage_difference
@@ -24,9 +24,12 @@ from .research_reports import csv_export, summary_csv, create_charts
 from .deployment import (
     PC_ONLY,
     PC_RASPBERRY,
+    PC_PI_SIMULATION,
+    SIMULATOR_MODES,
     get_deployment_mode,
     set_deployment_mode,
     check_hardware_prerequisites,
+    check_pi_simulation_prerequisites,
 )
 from .windows_raw_input import is_reader_device_path
 
@@ -203,8 +206,8 @@ def api_simulator_uid():
 @main_bp.route("/api/simulator/boxes", methods=["GET"])
 @login_required
 def api_simulator_boxes():
-    if get_deployment_mode() != PC_ONLY:
-        return jsonify({"error": "Virtual boxes are unavailable outside PC-only mode"}), 409
+    if get_deployment_mode() not in SIMULATOR_MODES:
+        return jsonify({"error": "Virtual boxes are unavailable outside a simulation mode"}), 409
     legacy_boxes = session.get("simulator_boxes", [])
     migrated = False
     for legacy_box in legacy_boxes:
@@ -251,8 +254,8 @@ def api_simulator_boxes():
 @main_bp.route("/api/simulator/scans", methods=["GET"])
 @login_required
 def api_simulator_scans():
-    if get_deployment_mode() != PC_ONLY:
-        return jsonify({"error": "Virtual RFID scan history is unavailable outside PC-only mode"}), 409
+    if get_deployment_mode() not in SIMULATOR_MODES:
+        return jsonify({"error": "Virtual RFID scan history is unavailable outside a simulation mode"}), 409
     user_scans = SimulatorScanEvent.query.filter_by(user_id=current_user.id)
     successful_count = user_scans.filter_by(outcome="ACCEPTED").count()
     rejected_count = user_scans.filter_by(outcome="REJECTED").count()
@@ -266,11 +269,178 @@ def api_simulator_scans():
     })
 
 
+@main_bp.route("/api/simulator/pi-scan", methods=["POST"])
+@csrf.exempt
+def api_simulator_pi_scan():
+    expected = current_app.config["PC_INGEST_TOKEN"]
+    authorization = request.headers.get("Authorization", "")
+    if not expected or not hmac.compare_digest(
+        authorization,
+        "Bearer {}".format(expected),
+    ):
+        return jsonify({"error": "Unauthorized"}), 401
+    if get_deployment_mode() != PC_PI_SIMULATION:
+        return jsonify({"error": "Pi RFID forwarding is available only in PC + Pi 3D simulation mode"}), 409
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON scan payload required"}), 400
+    try:
+        scan_id = str(uuid.UUID(str(data.get("scan_id", ""))))
+    except (ValueError, AttributeError):
+        return jsonify({"error": "A valid scan_id is required"}), 400
+
+    existing_event = db.session.get(SimulatorScanEvent, scan_id)
+    if existing_event:
+        return jsonify({
+            "accepted": existing_event.outcome == "ACCEPTED",
+            "duplicate": True,
+            "scan_event": simulator_scan_payload(existing_event),
+        }), 200
+
+    owner = User.query.filter_by(
+        username=current_app.config["DEFAULT_ADMIN_USER"]
+    ).first()
+    if not owner:
+        return jsonify({"error": "Default application user is unavailable"}), 503
+
+    now = datetime.now(timezone.utc)
+    try:
+        scan_timestamp = datetime.fromisoformat(
+            str(data.get("scan_timestamp", "")).replace("Z", "+00:00")
+        )
+        if scan_timestamp.tzinfo is None:
+            scan_timestamp = scan_timestamp.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        scan_timestamp = now
+
+    def reject_scan(reason, uid=None, category=None):
+        event = SimulatorScanEvent(
+            capture_id=scan_id,
+            user_id=owner.id,
+            uid=uid,
+            category=category,
+            outcome="REJECTED",
+            reason=reason,
+            scan_source="RASPBERRY_PI_HID",
+            scan_timestamp=scan_timestamp,
+        )
+        db.session.add(event)
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            duplicate = db.session.get(SimulatorScanEvent, scan_id)
+            if duplicate:
+                return jsonify({
+                    "accepted": duplicate.outcome == "ACCEPTED",
+                    "duplicate": True,
+                    "scan_event": simulator_scan_payload(duplicate),
+                }), 200
+            current_app.logger.exception("Unable to save rejected Raspberry Pi scan %s", scan_id)
+            return jsonify({"error": "Unable to save rejected RFID scan"}), 500
+        return jsonify({
+            "accepted": False,
+            "scan_id": scan_id,
+            "reason": reason,
+        }), 200
+
+    uid, _ = parse_uid_input(data.get("uid"))
+    if not uid or len(uid) not in (8, 14):
+        return reject_scan("Incomplete or invalid RFID UID", uid or None)
+
+    tag = RfidTag.query.filter_by(normalized_uid=uid).first()
+    if not is_active_rfid_tag(tag):
+        return reject_scan(
+            "UID is not registered as an active VIP or Standard tag",
+            uid,
+        )
+    category = normalize_rfid_category(tag.category)
+    if category not in ("VIP", "STANDARD"):
+        return reject_scan(
+            "Registered UID has no valid VIP or Standard classification",
+            uid,
+            str(tag.category),
+        )
+
+    active_box = SimulatorBox.query.filter_by(
+        user_id=owner.id,
+        active_uid=uid,
+    ).first()
+    if active_box:
+        return reject_scan("UID is already assigned to an active virtual box", uid, category)
+
+    cooldown = max(
+        0.0,
+        float(current_app.config.get("RFID_DUPLICATE_SCAN_COOLDOWN_SECONDS", 0.75)),
+    )
+    if cooldown:
+        cutoff = now - timedelta(seconds=cooldown)
+        recent_scan = SimulatorScanEvent.query.filter(
+            SimulatorScanEvent.user_id == owner.id,
+            SimulatorScanEvent.uid == uid,
+            SimulatorScanEvent.outcome == "ACCEPTED",
+            SimulatorScanEvent.created_at >= cutoff,
+        ).order_by(SimulatorScanEvent.created_at.desc()).first()
+        if recent_scan:
+            return reject_scan("Duplicate scan suppressed by the short reader cooldown", uid, category)
+
+    active_count = SimulatorBox.query.filter(
+        SimulatorBox.user_id == owner.id,
+        SimulatorBox.status != "SORTED",
+    ).count()
+    if active_count >= 5:
+        return reject_scan("The virtual loading area already has five active boxes", uid, category)
+
+    box_id = "BOX-{}".format(uuid.uuid4())
+    box = SimulatorBox(
+        id=box_id,
+        user_id=owner.id,
+        uid=uid,
+        active_uid=uid,
+        category=category,
+        label=tag.label,
+        status="WAITING",
+        scan_source="RASPBERRY_PI_HID",
+        scan_timestamp=scan_timestamp,
+    )
+    scan_event = SimulatorScanEvent(
+        capture_id=scan_id,
+        user_id=owner.id,
+        uid=uid,
+        category=category,
+        outcome="ACCEPTED",
+        scan_source="RASPBERRY_PI_HID",
+        box_id=box_id,
+        scan_timestamp=scan_timestamp,
+    )
+    db.session.add_all((box, scan_event))
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        duplicate = db.session.get(SimulatorScanEvent, scan_id)
+        if duplicate:
+            return jsonify({
+                "accepted": duplicate.outcome == "ACCEPTED",
+                "duplicate": True,
+                "scan_event": simulator_scan_payload(duplicate),
+            }), 200
+        current_app.logger.exception("Unable to save Raspberry Pi scan %s", scan_id)
+        return jsonify({"error": "Unable to save Raspberry Pi RFID scan"}), 500
+
+    return jsonify({
+        "accepted": True,
+        **simulator_box_payload(box),
+        "scan_event": simulator_scan_payload(scan_event),
+    }), 201
+
+
 @main_bp.route("/api/simulator/boxes/<box_id>", methods=["DELETE"])
 @login_required
 def api_simulator_box_remove(box_id):
-    if get_deployment_mode() != PC_ONLY:
-        return jsonify({"error": "Virtual boxes cannot be removed outside PC-only mode"}), 409
+    if get_deployment_mode() not in SIMULATOR_MODES:
+        return jsonify({"error": "Virtual boxes cannot be removed outside a simulation mode"}), 409
     box = SimulatorBox.query.filter_by(
         id=box_id,
         user_id=current_user.id,
@@ -292,8 +462,8 @@ def api_simulator_box_remove(box_id):
 @main_bp.route("/api/simulator/boxes/reset", methods=["POST"])
 @login_required
 def api_simulator_boxes_reset():
-    if get_deployment_mode() != PC_ONLY:
-        return jsonify({"error": "Virtual boxes cannot be reset outside PC-only mode"}), 409
+    if get_deployment_mode() not in SIMULATOR_MODES:
+        return jsonify({"error": "Virtual boxes cannot be reset outside a simulation mode"}), 409
     if virtual_cycle_manager().is_active():
         return jsonify({"error": "Stop the active virtual cycle before resetting boxes"}), 409
     boxes = SimulatorBox.query.filter(
@@ -669,7 +839,7 @@ def api_simulator_scan_consume():
 def api_simulator_events():
     mode = get_deployment_mode()
     query = SortingEvent.query.filter_by(deployment_mode=mode)
-    if mode == PC_ONLY:
+    if mode in SIMULATOR_MODES:
         query = query.filter_by(data_source="simulation", robot_operation_type="SIMULATED")
     else:
         query = query.filter_by(data_source="physical", robot_operation_type="PHYSICAL")
@@ -683,8 +853,8 @@ def api_simulator_events():
 @main_bp.route("/api/simulator/cycles/start", methods=["POST"])
 @login_required
 def api_simulator_cycle_start():
-    if get_deployment_mode() != PC_ONLY:
-        return jsonify({"error": "Virtual sorting is disabled outside PC-only mode"}), 409
+    if get_deployment_mode() not in SIMULATOR_MODES:
+        return jsonify({"error": "Virtual sorting is disabled outside a simulation mode"}), 409
     data = request.get_json(silent=True) or {}
     try:
         cycle_id = str(uuid.UUID(str(data.get("cycle_id", ""))))
@@ -705,7 +875,7 @@ def api_simulator_cycle_start():
         if (
             category not in ("VIP", "STANDARD")
             or category != normalize_rfid_category(box_record.category)
-            or box_record.scan_source != "WINDOWS_RAW_INPUT"
+            or box_record.scan_source not in ("WINDOWS_RAW_INPUT", "RASPBERRY_PI_HID")
         ):
             return jsonify({"error": "Box no longer matches an active registry classification"}), 409
     if SortingEvent.query.filter_by(event_uuid=cycle_id).first():
@@ -745,8 +915,8 @@ def api_simulator_cycle_start():
 @main_bp.route("/api/simulator/cycles/finish", methods=["POST"])
 @login_required
 def api_simulator_cycle_finish():
-    if get_deployment_mode() != PC_ONLY:
-        return jsonify({"error": "Virtual sorting is disabled outside PC-only mode"}), 409
+    if get_deployment_mode() not in SIMULATOR_MODES:
+        return jsonify({"error": "Virtual sorting is disabled outside a simulation mode"}), 409
     data = request.get_json(silent=True) or request.form.to_dict()
     try:
         cycle_id = str(uuid.UUID(str(data.get("cycle_id", ""))))
@@ -760,6 +930,7 @@ def api_simulator_cycle_finish():
     if requested_scan_source not in (
         None,
         "WINDOWS_RAW_INPUT",
+        "RASPBERRY_PI_HID",
         "SIMULATED_UID_ENTRY",
     ):
         return jsonify({"error": "Invalid RFID scan source"}), 400
@@ -790,11 +961,11 @@ def api_simulator_cycle_finish():
     ).first()
     if trusted_box:
         if (
-            trusted_box.scan_source != "WINDOWS_RAW_INPUT"
+            trusted_box.scan_source not in ("WINDOWS_RAW_INPUT", "RASPBERRY_PI_HID")
             or requested_scan_source == "SIMULATED_UID_ENTRY"
         ):
             return jsonify({"error": "Queued box no longer has a trusted physical scan"}), 409
-        scan_source = "WINDOWS_RAW_INPUT"
+        scan_source = trusted_box.scan_source
         uid_input = trusted_box.uid
         raw_scan_timestamp = trusted_box.scan_timestamp.isoformat()
     else:
@@ -881,7 +1052,7 @@ def api_simulator_cycle_finish():
     if outcome == "success":
         if not trusted_box:
             return jsonify({
-                "error": "A registry-verified virtual box is required to record a successful PC-only sort"
+            "error": "A registry-verified virtual box is required to record a successful virtual sort"
             }), 409
         if data.get("animation_completed") is not True:
             return jsonify({
@@ -910,7 +1081,7 @@ def api_simulator_cycle_finish():
         completed_at=datetime.now(timezone.utc),
         scan_timestamp=scan_timestamp,
         scan_source=scan_source,
-        deployment_mode=PC_ONLY,
+        deployment_mode=get_deployment_mode(),
         robot_operation_type="SIMULATED",
     )
     db.session.add(event)
@@ -942,8 +1113,8 @@ def api_simulator_cycle_finish():
 @main_bp.route("/api/simulator/cycles/cancel", methods=["POST"])
 @login_required
 def api_simulator_cycle_cancel():
-    if get_deployment_mode() != PC_ONLY:
-        return jsonify({"error": "Virtual sorting is disabled outside PC-only mode"}), 409
+    if get_deployment_mode() not in SIMULATOR_MODES:
+        return jsonify({"error": "Virtual sorting is disabled outside a simulation mode"}), 409
     data = request.get_json(silent=True) or request.form.to_dict()
     try:
         cycle_id = str(uuid.UUID(str(data.get("cycle_id", ""))))
@@ -979,7 +1150,7 @@ def deployment():
         confirmed = request.form.get("confirmed") == "true"
         if not confirmed:
             flash("Deployment mode switching requires confirmation.", "danger")
-        elif target not in (PC_ONLY, PC_RASPBERRY):
+        elif target not in (PC_ONLY, PC_RASPBERRY, PC_PI_SIMULATION):
             flash("Invalid deployment mode.", "danger")
         elif target != get_deployment_mode() and virtual_cycle_manager().is_active():
             flash("Finish or stop the active virtual sorting cycle before changing deployment mode.", "danger")
@@ -996,32 +1167,54 @@ def deployment():
                     deployment_mode=get_deployment_mode(),
                     hardware_checks=checks,
                 )
-            set_deployment_mode(target)
+            flash("PC + Raspberry Pi mode activated.", "success")
+        elif target == PC_PI_SIMULATION:
+            checks = check_pi_simulation_prerequisites()
+            if not checks["ready"]:
+                flash(
+                    "PC + Raspberry Pi 3D simulation was not activated. "
+                    "The Pi must have physical RFID connected, the scan bridge running, "
+                    "and the Dobot explicitly simulated.",
+                    "danger",
+                )
+                return render_template(
+                    "deployment.html",
+                    deployment_mode=get_deployment_mode(),
+                    hardware_checks=None,
+                    pi_simulation_checks=checks,
+                )
+            flash("PC + Raspberry Pi 3D simulation activated. No physical Dobot motion is enabled.", "success")
+        else:
+            flash("PC-only mode activated.", "success")
+
+        set_deployment_mode(target)
+        if target in (PC_RASPBERRY, PC_PI_SIMULATION):
             listener = current_app_listener()
             if listener:
                 listener.stop()
             monitor = current_app_pi_status_monitor()
             if monitor:
                 monitor.start()
-            flash("PC + Raspberry Pi mode activated.", "success")
         else:
-            set_deployment_mode(target)
             listener = current_app_listener()
             if listener:
                 listener.start()
             monitor = current_app_pi_status_monitor()
             if monitor:
                 monitor.stop()
-            flash("PC-only mode activated.", "success")
         return redirect(url_for("main.deployment"))
 
     hardware_checks = None
+    pi_simulation_checks = None
     if get_deployment_mode() == PC_RASPBERRY:
         hardware_checks = check_hardware_prerequisites()
+    elif get_deployment_mode() == PC_PI_SIMULATION:
+        pi_simulation_checks = check_pi_simulation_prerequisites()
     return render_template(
         "deployment.html",
         deployment_mode=get_deployment_mode(),
         hardware_checks=hardware_checks,
+        pi_simulation_checks=pi_simulation_checks,
     )
 
 
@@ -1048,6 +1241,8 @@ def api_deployment_status():
     mode = get_deployment_mode()
     if mode == PC_RASPBERRY:
         hardware_checks = check_hardware_prerequisites()
+    elif mode == PC_PI_SIMULATION:
+        hardware_checks = check_pi_simulation_prerequisites()
     else:
         listener = current_app_listener()
         ensure_raw_input_listener_started(listener)
@@ -1071,7 +1266,7 @@ def api_deployment_switch():
     confirmed = data.get("confirmed") is True
     if not confirmed:
         return jsonify({"error": "Explicit confirmation is required"}), 400
-    if target not in (PC_ONLY, PC_RASPBERRY):
+    if target not in (PC_ONLY, PC_RASPBERRY, PC_PI_SIMULATION):
         return jsonify({"error": "Unsupported deployment mode"}), 400
     if target != get_deployment_mode() and virtual_cycle_manager().is_active():
         return jsonify({
@@ -1084,6 +1279,15 @@ def api_deployment_switch():
                 "error": "Hardware prerequisites not ready",
                 "checks": checks,
             }), 409
+    elif target == PC_PI_SIMULATION:
+        checks = check_pi_simulation_prerequisites()
+        if not checks["ready"]:
+            return jsonify({
+                "error": "Raspberry Pi simulation prerequisites not ready",
+                "checks": checks,
+            }), 409
+
+    if target in (PC_RASPBERRY, PC_PI_SIMULATION):
         listener = current_app_listener()
         if listener:
             listener.stop()

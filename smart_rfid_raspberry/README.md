@@ -42,6 +42,22 @@ The API starts on port `5001`.
 
 Set `CONTROLLER_API_TOKEN` and the matching PC token when network authentication is required.
 
+### Laptop 3D simulation with Pi RFID
+
+To use the Pi's physical RFID reader while moving only the laptop's 3D robot, set these values in the Pi `.env`:
+
+```dotenv
+HARDWARE_MODE=simulation
+RFID_MODE=physical
+DOBOT_MODE=simulation
+PI_TO_PC_SCAN_BRIDGE=true
+PC_API_URL=http://192.168.10.1:5000
+PC_API_TOKEN=<same value as PC PC_INGEST_TOKEN>
+CONTROLLER_API_TOKEN=<same value as PC RASPBERRY_PI_TOKEN>
+```
+
+Set the PC `RASPBERRY_PI_URL` to `http://192.168.10.2:5001`, and configure the matching tokens in its `.env`. Restart both services and choose **PC + Raspberry Pi 3D Simulation** in the PC deployment page. The bridge forwards scans only; the Pi rejects sorting-cycle requests while it is active and uses a simulated Dobot. This does not enable physical robot movement or bypass physical-mode calibration.
+
 ## API
 
 | Method | Route | Purpose |

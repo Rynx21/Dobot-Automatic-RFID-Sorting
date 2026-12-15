@@ -18,6 +18,24 @@ Authorization: Bearer <token>
 
 Do not expose these services to untrusted networks. For research demonstrations, use a trusted local network, firewall rules, and a dedicated Wi-Fi/VLAN segment.
 
+## Pi RFID to Laptop 3D Simulation
+
+This mode uses the Pi's physical RFID reader while keeping all robot motion in the laptop browser's Three.js simulator. It is separate from physical Dobot operation.
+
+Configure the PC `.env` with `RASPBERRY_PI_URL=http://192.168.10.2:5001`, a `RASPBERRY_PI_TOKEN` matching the Pi's `CONTROLLER_API_TOKEN`, and a strong `PC_INGEST_TOKEN`. On the Pi, configure:
+
+```dotenv
+HARDWARE_MODE=simulation
+RFID_MODE=physical
+DOBOT_MODE=simulation
+PI_TO_PC_SCAN_BRIDGE=true
+PC_API_URL=http://192.168.10.1:5000
+PC_API_TOKEN=<same value as PC PC_INGEST_TOKEN>
+CONTROLLER_API_TOKEN=<same value as PC RASPBERRY_PI_TOKEN>
+```
+
+Restart both applications, then select **PC + Raspberry Pi 3D Simulation** under Deployment Mode. The app enables this option only when the Pi reports a connected physical RFID reader, a simulated Dobot, disabled physical motion, and a running scan bridge. Each scan is sent to the authenticated `/api/simulator/pi-scan` endpoint with a unique scan ID; only active registered VIP and Standard tags create virtual boxes. The simulator then sorts them using the browser animation. The Pi's `/api/cycle` endpoint is disabled while bridging is enabled.
+
 ## PC to Raspberry Pi
 
 | Method | PC Route | Pi Route | Purpose |
@@ -26,6 +44,12 @@ Do not expose these services to untrusted networks. For research demonstrations,
 | POST | `/api/cycle/start` | `/api/cycle` | Start a cycle |
 | POST | `/api/tags/sync` | `/api/tags` | Push PC RFID registry |
 | GET | `/api/coordinates` | `/api/coordinates` | Read coordinate status |
+
+## Pi RFID Scan Forwarding
+
+| Method | Pi Route | PC Route | Purpose |
+|---|---|---|---|
+| POST | scan bridge | `/api/simulator/pi-scan` | Authenticate and enqueue a Pi RFID scan for the laptop simulator |
 
 ## Raspberry Pi to PC
 

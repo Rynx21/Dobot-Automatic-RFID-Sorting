@@ -38,7 +38,9 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color("#eef3f8");
 
 const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
+const initialCameraTarget = new THREE.Vector3(0, 1.15, 0);
 const initialCamera = new THREE.Vector3(7.5, 6.2, 8.5);
+const initialCameraDirection = initialCamera.clone().sub(initialCameraTarget).normalize();
 camera.position.copy(initialCamera);
 
 const renderer = new THREE.WebGLRenderer({
@@ -69,7 +71,7 @@ composer.addPass(fxaaPass);
 composer.addPass(new OutputPass());
 
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 1.15, 0);
+controls.target.copy(initialCameraTarget);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 controls.minDistance = 3.2;
@@ -1038,41 +1040,36 @@ function handleWindowResize() {
 window.addEventListener("resize", handleWindowResize, { passive: true });
 
 document.getElementById("reset-camera").addEventListener("click", () => {
-  camera.position.copy(initialCamera);
-  controls.target.set(0, 1.15, 0);
-  controls.update();
+  fitRobotView(initialCameraDirection);
 });
 
-document.getElementById("fit-view").addEventListener("click", () => {
+function fitRobotView(direction = initialCameraDirection) {
   scene.updateMatrixWorld(true);
-  const bounds = new THREE.Box3();
-  for (const object of scene.children) {
-    if (
-      object === robot.root ||
-      object.userData.sceneLabel ||
-      object.name === "upwardFacingVirtualRfidReader" ||
-      object.name.endsWith("SortingBin") ||
-      object.name.startsWith("virtualBox")
-    ) {
-      bounds.expandByObject(object);
-    }
-  }
+  const bounds = new THREE.Box3().setFromObject(robot.root);
   if (bounds.isEmpty()) return;
 
   const sphere = bounds.getBoundingSphere(new THREE.Sphere());
-  const direction = camera.position.clone().sub(controls.target).normalize();
-  if (direction.lengthSq() === 0) direction.set(1, 0.75, 1).normalize();
-  const halfFov = THREE.MathUtils.degToRad(camera.fov / 2);
-  const distance = (sphere.radius / Math.sin(halfFov)) * 1.22;
+  const viewDirection = direction.clone().normalize();
+  if (viewDirection.lengthSq() === 0) viewDirection.copy(initialCameraDirection);
+  const halfVerticalFov = THREE.MathUtils.degToRad(camera.fov) / 2;
+  const halfHorizontalFov = Math.atan(
+    Math.tan(halfVerticalFov) * Math.max(camera.aspect, 0.1),
+  );
+  const halfFov = Math.min(halfVerticalFov, halfHorizontalFov);
+  const distance = (sphere.radius / Math.sin(halfFov)) * 1.2;
 
   controls.target.copy(sphere.center);
-  camera.position.copy(sphere.center).addScaledVector(direction, distance);
+  camera.position.copy(sphere.center).addScaledVector(viewDirection, distance);
   controls.minDistance = Math.min(3.2, Math.max(0.5, sphere.radius * 0.35));
   controls.maxDistance = Math.max(20, distance * 3);
   camera.near = Math.max(0.05, distance / 100);
   camera.far = Math.max(100, distance * 6);
   camera.updateProjectionMatrix();
   controls.update();
+}
+
+document.getElementById("fit-view").addEventListener("click", () => {
+  fitRobotView(camera.position.clone().sub(controls.target));
 });
 
 document.getElementById("fullscreen-simulator").addEventListener("click", async () => {
@@ -1149,6 +1146,7 @@ initializeVirtualSorting({
 syncGraphicsControls();
 applyGraphicsSettings();
 resize();
+fitRobotView(initialCameraDirection);
 animationFrameId = requestAnimationFrame(render);
 
 function disposeRendererResources() {

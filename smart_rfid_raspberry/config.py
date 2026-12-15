@@ -14,6 +14,11 @@ class Config:
     PC_API_TOKEN = os.getenv("PC_API_TOKEN", "")
     NETWORK_TIMEOUT = float(os.getenv("NETWORK_TIMEOUT", "3"))
     HARDWARE_MODE = os.getenv("HARDWARE_MODE", "simulation").lower()
+    RFID_MODE = os.getenv("RFID_MODE", "").lower()
+    DOBOT_MODE = os.getenv("DOBOT_MODE", "").lower()
+    PI_TO_PC_SCAN_BRIDGE = os.getenv(
+        "PI_TO_PC_SCAN_BRIDGE", "false"
+    ).strip().lower() in ("1", "true", "yes", "on")
     RFID_READER_MODEL = os.getenv("RFID_READER_MODEL", "")
     RFID_VID = os.getenv("RFID_VID", "")
     RFID_PID = os.getenv("RFID_PID", "")

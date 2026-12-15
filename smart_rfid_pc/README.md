@@ -90,7 +90,7 @@ pytest -q
 
 1. Sign in.
 2. Open **RFID Tags** and verify the example UID records.
-3. Register a UID using 8 hexadecimal characters for a 4-byte UID or 14 characters for a 7-byte UID.
+3. Register a UID using 8 hexadecimal characters for a 4-byte UID or 14 characters for a 7-byte UID. In **PC + Raspberry Pi 3D Simulation** mode, use **Scan new tag with Raspberry Pi** to fill the UID from an unregistered Pi scan, then choose its category and label and submit the form yourself.
 4. Open **Simulation** and run VIP, Standard, unregistered, and failed scenarios.
 5. Open **Sorting History** and verify each event is marked `simulation`.
 6. Filter analytics and export a CSV.

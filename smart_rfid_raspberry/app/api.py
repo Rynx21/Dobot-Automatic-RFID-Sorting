@@ -28,6 +28,10 @@ def status():
 
 @api_bp.route("/api/cycle", methods=["POST"])
 def cycle():
+    if controller().scan_bridge_enabled:
+        return jsonify({
+            "error": "Pi sorting cycles are disabled in laptop 3D simulation mode"
+        }), 409
     data = request.get_json(silent=True) or {}
     if controller().mode == "physical" and "uid" in data:
         return jsonify({

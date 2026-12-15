@@ -1,5 +1,9 @@
 import json
+import queue
 import threading
+import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
@@ -25,10 +29,23 @@ class Controller:
         self.first_physical_test_confirmed = False
         self.automatic_sorting_enabled = False
 
-        if str(config["HARDWARE_MODE"]).lower() == "simulation":
+        default_mode = str(config["HARDWARE_MODE"]).lower()
+        self.rfid_mode = str(config.get("RFID_MODE") or default_mode).lower()
+        self.dobot_mode = str(config.get("DOBOT_MODE") or default_mode).lower()
+        self.scan_bridge_enabled = bool(config.get("PI_TO_PC_SCAN_BRIDGE", False))
+        if self.rfid_mode not in ("physical", "simulation"):
+            raise ValueError("RFID_MODE must be 'physical' or 'simulation'")
+        if self.dobot_mode not in ("physical", "simulation"):
+            raise ValueError("DOBOT_MODE must be 'physical' or 'simulation'")
+        if self.scan_bridge_enabled and (
+            self.rfid_mode != "physical" or self.dobot_mode != "simulation"
+        ):
+            raise ValueError(
+                "PI_TO_PC_SCAN_BRIDGE requires physical RFID and DOBOT_MODE=simulation"
+            )
+
+        if self.rfid_mode == "simulation":
             self.rfid = SimulatedRfidReader()
-            self.dobot = SimulatedDobot()
-            self.mode = "simulation"
         else:
             if str(config["RFID_READER_MODEL"]).lower() in ("vottan", "hid", "usb hid"):
                 self.rfid = HidKeyboardRfidReader(
@@ -41,14 +58,20 @@ class Controller:
                     vid=config["RFID_VID"],
                     pid=config["RFID_PID"],
                 )
+        if self.dobot_mode == "simulation":
+            self.dobot = SimulatedDobot()
+        else:
             self.dobot = DobotController(
                 port=config["DOBOT_SERIAL_PORT"],
                 baud=config["DOBOT_BAUD"],
                 coordinates=self.coordinates,
             )
-            self.mode = "physical"
+        self.mode = self.dobot_mode
+        self.physical_motion_enabled = self.dobot_mode == "physical"
 
-        self.connected = self.rfid.connect() and self.dobot.connect()
+        self.rfid_connected = self.rfid.connect()
+        self.dobot_connected = self.dobot.connect()
+        self.connected = self.rfid_connected and self.dobot_connected
         self.state_machine = SortingStateMachine(
             rfid_reader=self.rfid,
             dobot=self.dobot,
@@ -57,6 +80,20 @@ class Controller:
             tag_registry=self.tag_registry,
         )
         self.sync_lock = threading.Lock()
+        self.scan_bridge_queue = queue.Queue(maxsize=100)
+        self.scan_bridge_lock = threading.Lock()
+        self.scan_bridge_status = {
+            "enabled": self.scan_bridge_enabled,
+            "running": False,
+            "pending_scans": 0,
+            "last_scan_at": None,
+            "last_result": None,
+            "last_error": None,
+        }
+        self.scan_bridge_stop = threading.Event()
+        self.scan_bridge_threads = []
+        if self.scan_bridge_enabled:
+            self._start_scan_bridge()
 
     def _load_tag_registry(self):
         path = Path(self.config["DATA_DIR"]) / "rfid-registry.json"
@@ -82,8 +119,14 @@ class Controller:
         rfid_status = self.rfid.status()
         dobot_status = self.dobot.status()
         counts = self.event_queue.counts()
+        with self.scan_bridge_lock:
+            scan_bridge = dict(self.scan_bridge_status)
+        scan_bridge["pending_scans"] = self.scan_bridge_queue.qsize()
         return {
             "mode": self.mode,
+            "rfid_mode": self.rfid_mode,
+            "dobot_mode": self.dobot_mode,
+            "physical_motion_enabled": self.physical_motion_enabled,
             "connected": bool(
                 rfid_status.get("connected") and dobot_status.get("connected")
             ),
@@ -96,6 +139,7 @@ class Controller:
             "missing_coordinates": self.coordinates.missing(),
             "automatic_sorting_enabled": self.automatic_sorting_enabled,
             "first_physical_test_confirmed": self.first_physical_test_confirmed,
+            "scan_bridge": scan_bridge,
         }
 
     def emergency_stop(self):
@@ -103,7 +147,11 @@ class Controller:
         return self.dobot.emergency_stop()
 
     def run_cycle(self, uid_override=None, cycle_time_ms=None):
-        if self.mode == "physical":
+        if self.scan_bridge_enabled:
+            raise RuntimeError(
+                "Pi sorting cycles are disabled while scans are sent to the laptop simulator"
+            )
+        if self.dobot_mode == "physical":
             if self.safety.emergency_stopped:
                 raise RuntimeError("Emergency stop is active")
             missing = self.coordinates.missing()
@@ -120,6 +168,100 @@ class Controller:
             if not self.automatic_sorting_enabled:
                 raise RuntimeError("Automatic sorting is disabled")
         return self.state_machine.run_cycle(uid_override, cycle_time_ms)
+
+    def _start_scan_bridge(self):
+        if self.rfid_mode != "physical" or self.dobot_mode != "simulation":
+            self._set_scan_bridge_status(
+                last_error="Pi scan bridge requires physical RFID and a simulated Dobot"
+            )
+            return
+        if not self.config.get("PC_API_URL") or not self.config.get("PC_API_TOKEN"):
+            self._set_scan_bridge_status(
+                last_error="PC_API_URL and PC_API_TOKEN are required for scan forwarding"
+            )
+            return
+        if not self.rfid_connected:
+            self._set_scan_bridge_status(
+                last_error="Physical RFID reader is not connected"
+            )
+            return
+        if self.config.get("TESTING", False):
+            return
+
+        self._set_scan_bridge_status(running=True, last_error=None)
+        for target in (self._read_and_queue_scans, self._deliver_queued_scans):
+            thread = threading.Thread(
+                target=target,
+                name="pi-rfid-scan-bridge",
+                daemon=True,
+            )
+            self.scan_bridge_threads.append(thread)
+            thread.start()
+
+    def _set_scan_bridge_status(self, **values):
+        with self.scan_bridge_lock:
+            self.scan_bridge_status.update(values)
+
+    def _read_and_queue_scans(self):
+        while not self.scan_bridge_stop.is_set():
+            try:
+                uid = self.rfid.read_uid(timeout_seconds=1)
+            except TimeoutError:
+                continue
+            except (OSError, RuntimeError) as exc:
+                self._set_scan_bridge_status(
+                    last_error="RFID scan failed: {}".format(type(exc).__name__)
+                )
+                self.scan_bridge_stop.wait(1)
+                continue
+
+            scan = {
+                "scan_id": str(uuid.uuid4()),
+                "uid": uid,
+                "scan_timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            try:
+                self.scan_bridge_queue.put_nowait(scan)
+            except queue.Full:
+                self._set_scan_bridge_status(
+                    last_error="Pi-to-PC scan queue is full; this scan was not forwarded"
+                )
+
+    def _deliver_queued_scans(self):
+        headers = {
+            "Authorization": "Bearer {}".format(self.config["PC_API_TOKEN"]),
+        }
+        endpoint = "{}/api/simulator/pi-scan".format(
+            self.config["PC_API_URL"].rstrip("/")
+        )
+        while not self.scan_bridge_stop.is_set():
+            try:
+                scan = self.scan_bridge_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+
+            while not self.scan_bridge_stop.is_set():
+                try:
+                    response = requests.post(
+                        endpoint,
+                        json=scan,
+                        headers=headers,
+                        timeout=self.config["NETWORK_TIMEOUT"],
+                    )
+                    response.raise_for_status()
+                    result = response.json()
+                    self._set_scan_bridge_status(
+                        last_scan_at=scan["scan_timestamp"],
+                        last_result="accepted" if result.get("accepted") else "rejected",
+                        last_error=None,
+                    )
+                    break
+                except (requests.RequestException, ValueError) as exc:
+                    self._set_scan_bridge_status(
+                        last_error="PC scan delivery failed: {}".format(type(exc).__name__)
+                    )
+                    self.scan_bridge_stop.wait(1)
+            self.scan_bridge_queue.task_done()
 
     def sync_pending_events(self):
         if not self.config["PC_API_URL"]:

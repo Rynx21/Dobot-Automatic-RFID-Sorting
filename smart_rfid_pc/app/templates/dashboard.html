@@ -13,8 +13,10 @@
   <strong>Active Deployment:</strong>
   {% if deployment_mode == "PC_ONLY" %}
     PC-ONLY MODE — Windows RFID reader + simulated Dobot
+  {% elif deployment_mode == "PC_PI_SIMULATION" %}
+    PC + RASPBERRY PI RFID → LAPTOP 3D SIMULATION — physical motion disabled
   {% else %}
-    PC + RASPBERRY PI MODE — physical hardware
+    PC + RASPBERRY PI PHYSICAL MODE
   {% endif %}
 </article>
 
@@ -90,9 +92,12 @@ liveSource.addEventListener("rfid_uid", (event) => {
 </script>
 {% endif %}
 
-{% if deployment_mode == "PC_RASPBERRY" %}
+{% if deployment_mode in ["PC_RASPBERRY", "PC_PI_SIMULATION"] %}
 <section class="panel">
-  <h2>Live Raspberry Pi Status</h2>
+  <h2>{% if deployment_mode == "PC_PI_SIMULATION" %}Pi RFID Bridge Status{% else %}Live Raspberry Pi Status{% endif %}</h2>
+  {% if deployment_mode == "PC_PI_SIMULATION" %}
+  <p>The Pi forwards RFID scans to the laptop’s 3D simulator. No physical Dobot motion is enabled.</p>
+  {% endif %}
   <p>Connection: <strong id="pi-live-connected">Checking…</strong></p>
   <p>Controller message: <span id="pi-live-message">—</span></p>
 </section>
